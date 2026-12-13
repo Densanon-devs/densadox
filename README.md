@@ -6,8 +6,8 @@ into other formats.
 
 ## Building
 
-This repository holds DensaDox as a plan: `densadox.outline`. It is the whole program. The assembler (`kind: cli`)
-builds it into a Python program (`build/cli.py`) and a single Rust binary (`build/rust/app`). Edit the outline and
+This repository holds DensaDox as a plan: `densadox.outline`. It is the whole program. Build densadox.outline
+with the Micro assembler (`kind: cli`); it builds it into a Python program (`build/cli.py`) and a single Rust binary (`build/rust/app`). Edit the outline and
 build again; there is no other source to change. Both builds pack the same bits.
 
     densadox lift FILE [-o PLAN] [--exact]     a file -> its plan (--exact: a raw plan when the kind's is not byte-exact)
@@ -138,13 +138,14 @@ which values are only ever ints), about 150-300 KB a second a coder pass on a 20
 file and keeps the smaller: about half that); the Python build a few KB a second. Same packed bits on both. The coder's
 4M-entry table is read at random 11 times a bit, so memory, not the code, is what limits it now.
 
-## Predictor models
+## Predictor model
 
-Not yet used by the coder: small byte-level models (2.8M to 95M parameters) that predict the next byte, to be mixed
-into the coder as one more input. The small models were trained from scratch by Densanon LLC on Densanon's own source
-repositories; the 95M model is a fine-tune of an earlier Densanon base model. [Sources to be confirmed before release.] Measured on a 4878-byte Python file: this coder packs it to
-1575 bytes and `xz -9e` to 2188, while a 2.8M model alone reaches about 1160 and a 95M model 576. They are much slower
-than the coder, so they will be an option, not the default.
+Not yet used by the coder: a small byte-level model that predicts the next byte, to be mixed into the coder as one
+more input. `s5d256` is a GPT-2-style model (6.45M parameters, vocabulary of 256 bytes, context of 256 bytes),
+trained from scratch for 2 epochs on 121 MB of Densanon's own tracked repository files (code, markdown, plans and
+data files; held-out sets, secrets, personal data and third-party clones excluded). No third-party datasets and no
+outside model were used. Measured on a 4878-byte Python file: this coder packs it to 1575 bytes and `xz -9e` to 2188;
+the model alone reaches about 1095. It is much slower than the coder, so it will be an option, not the default.
 
 ## License
 
