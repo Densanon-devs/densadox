@@ -4,6 +4,8 @@ A reverse zip: a file is *lifted* into a small plan (only what is particular to 
 layout, defaults, structure; repeated facts named once) and the plan is *built* back into the file, byte for byte, or
 into other formats.
 
+**Status:** building needs the Micro assembler (release: link to come).
+
 ## Building
 
 This repository holds DensaDox as a plan: `densadox.outline`. It is the whole program. Build it with the Micro
@@ -143,9 +145,10 @@ keeps the smaller: about half that); the Python build a few KB a second. Same pa
 Not yet used by the coder: a small byte-level model that predicts the next byte, to be mixed into the coder as one
 more input. `s5d256` is a GPT-2-style model (6.45M parameters, vocabulary of 256 bytes, context of 256 bytes),
 trained from scratch for 2 epochs on 121 MB of Densanon's own tracked repository files (code, markdown, plans and
-data files; held-out sets, secrets, personal data and third-party clones excluded). No third-party datasets and no
-outside model were used. Measured on a 4878-byte Python file: this coder packs it to 1575 bytes and `xz -9e` to 2188;
-the model alone reaches about 1095. It is much slower than the coder, so it will be an option, not the default.
+data files). Files whose paths suggested secrets or student records were excluded; held-out sets and third-party
+clones were excluded. No third-party datasets and no outside model were used. On `examples/real/guide.md` (3075
+bytes, not in the training data): `xz -9e` 1652 bytes, this coder 1228, and the model alone about 880 (an estimate of
+the ideal code length). It is much slower than the coder, so it will be an option, not the default.
 
 ## License
 
