@@ -1,0 +1,1718 @@
+app DensaDox
+  kind: cli
+  what: a file as a small plan and back: lift a file into a plan, build a plan into the file (or another format)
+
+command build: build a plan (.dox, text or packed) into its file, or into another format
+  plan: text, the plan (.dox)
+  --to -t: text, default "", the format (doc: txt/md/html/pdf; table: csv/md/html/txt/pdf; data: json); the plan's own when left out
+  --out -o: text, default -, where to write it (- is standard output)
+
+command lift: lift a file into a plan: what is particular to this file, the kind says the rest
+  file: text, the file (.md, .txt: doc; .csv: table; .json: data; anything else: raw)
+  --out -o: text, default -, where to write the plan (- is standard output)
+  --exact: yes/no, a raw plan when the kind's plan does not build the same bytes
+
+command pack: lift a file and pack its plan to bits (context mixing + arithmetic coding); never more than the file + 3 bytes
+  file: text, the file
+  --out -o: text, default -, where to write the packed plan
+
+command unpack: a packed plan back to its text plan
+  packed: text, the packed plan
+  --out -o: text, default -, where to write the text plan
+
+command verify: lift and pack each file, build both back, compare the bytes; file, zip -9, xz -9e, plan and packed sizes
+  paths: text, list, the files
+
+logic
+  build:
+    data = read_bytes(plan)
+    write_bytes(out, make(parse(unpacked(data) if data[:2] == b"DX" else data.decode("utf-8")), to))
+  lift:
+    plan, kind, note = lift_plan(file, read_bytes(file), exact)
+    if note:
+      sys.stderr.write(f"{file}: {note}\n")
+    write_bytes(out, plan.encode("utf-8"))
+  pack:
+    data = read_bytes(file)
+    write_bytes(out, packed(lift_plan(file, data, True)[0], data))
+  unpack:
+    write_bytes(out, unpacked(read_bytes(packed)).encode("utf-8"))
+  verify:
+    bad = 0
+    for f in paths:
+      data = read_bytes(f)
+      plan, kind, note = lift_plan(f, data, False)
+      if not note and make(parse(plan), "") != data:
+        note = "the plan builds other bytes"
+      exact = plan if not note else lift_plan(f, data, True)[0]
+      box = packed(exact, data)
+      if make(parse(unpacked(box)), "") != data:
+        note = (note + "; " if note else "") + "the packed plan builds other bytes"
+      bad += 1 if note else 0
+      n, xz, k = len(data), len(lzma.compress(data, preset=9 | lzma.PRESET_EXTREME)), len(box)
+      print(f"{f}: {kind} | file {n} | zip {len(zlib.compress(data, 9))} | xz {xz} | plan {len(plan.encode('utf-8'))} | packed {k} ({shrink(n, k)}; {'beats' if k < xz else 'loses to'} xz by {abs(xz - k)}) | {note or 'same bytes'}")
+    return 1 if bad else 0
+  shrink(n, m):
+    if m <= n:
+      return f"{int(100 - 100 * m / max(n, 1) + 0.5)}% smaller"
+    return f"{int(100 * m / max(n, 1) - 100 + 0.5)}% larger"
+  formats():
+    return {"doc": ["txt", "md", "html", "pdf"], "table": ["csv", "md", "html", "txt", "pdf"], "data": ["json"], "raw": [""]}
+  parse(text):
+    L = text.replace("\r\n", "\n").split("\n")
+    w = L[0].split()
+    kind = w[0] if w else ""
+    if kind not in formats():
+      fail("line 1 is the kind: doc KIND [FORMAT], table, data or raw [zlib]")
+    sub = w[1] if len(w) > 1 else ""
+    if kind == "doc" and sub not in kinds():
+      fail("line 1 is `doc KIND [FORMAT]` (KIND: " + ", ".join(kinds()) + ")")
+    fmt = w[2] if kind == "doc" and len(w) > 2 else formats()[kind][0]
+    fields, facts, into, cur, i = {}, {}, None, None, 1
+    while i < len(L) and L[i].strip():
+      s = L[i].strip()
+      if s == "facts":
+        into, cur = facts, None
+      elif L[i].startswith(" ") and cur is not None and into is fields:
+        fields[cur] += "\n" + s
+      else:
+        fm = re.fullmatch(r"([a-z][a-z ]*?):\s*(.*)", s)
+        if not fm:
+          fail(f"line {i + 1}: {s!r} is not `key: value`")
+        if not L[i].startswith(" "):
+          into = fields
+        cur = fm.group(1)
+        into[cur] = fm.group(2)
+      i += 1
+    fields = {k: fill(v, facts) for k, v in fields.items()}
+    return {"kind": kind, "sub": sub, "fmt": fmt, "fields": fields, "facts": facts, "body": fill("\n".join(L[i + 1:]), facts)}
+  fill(text, facts):
+    return re.sub(r"\{([a-z]+)\}", lambda x: facts.get(x.group(1), x.group(0)), text) if facts else text
+  make(p, to):
+    kind, to = p["kind"], to or p["fmt"]
+    if to not in formats()[kind]:
+      fail(f"a {kind} plan builds {', '.join(formats()[kind])}, not {to!r}", 2)
+    if kind == "raw":
+      return raw_build(p)
+    if kind == "data":
+      return data_build(p).encode("utf-8")
+    if kind == "table" and to == "csv":
+      return table_csv(p).encode("utf-8")
+    d = table_doc(p) if kind == "table" else doc_of(p)
+    if to == "pdf":
+      return pdf.document(title_of(d), txt_lines(d))
+    return ("\n".join(txt_lines(d) if to == "txt" else md_lines(d) if to == "md" else html_lines(d)) + "\n").encode("utf-8")
+  lift_plan(path, data, exact):
+    ext = os.path.basename(path).rsplit(".", 1)[-1].lower() if "." in os.path.basename(path) else ""
+    kind = {"txt": "doc", "md": "doc", "csv": "table", "json": "data"}.get(ext, "raw")
+    note = ""
+    if kind != "raw":
+      try:
+        text = data.decode("utf-8")
+        head, fields, body = doc_lift(text, ext) if kind == "doc" else table_lift(text) if kind == "table" else data_lift(text)
+        plan = plan_text(head, fields, body)
+        back = make(parse(plan), "")
+        if back == data:
+          return plan, kind, ""
+        note = differs(text, back.decode("utf-8"))
+        if not exact:
+          return plan, kind, note
+        note = "kept raw: " + note
+      except ValueError as e:
+        note = f"kept raw: not {ext} ({e})"
+    head, fields, body = raw_lift(data)
+    return plan_text(head, fields, body), "raw", note
+  differs(a, b):
+    A, B = a.split("\n"), b.split("\n")
+    bad = [i for i in range(max(len(A), len(B))) if (A[i] if i < len(A) else None) != (B[i] if i < len(B) else None)]
+    i = bad[0]
+    return f"DIFFERS on {len(bad)} of {len(A)} lines; line {i + 1} is {(A[i] if i < len(A) else '(none)')!r}, built {(B[i] if i < len(B) else '(none)')!r}"
+  plan_text(head, fields, body):
+    if head != "raw" and not head.startswith("raw "):
+      fields, body, facts = name_facts(fields, body)
+    else:
+      facts = {}
+    out = [head] + [k + ":" + (" " + v.replace("\n", "\n ") if v else "") for k, v in fields.items()]
+    if facts:
+      out += ["facts"] + [f" {k}: {v}" for k, v in facts.items()]
+    return "\n".join(out) + "\n\n" + body
+  name_facts(fields, body):
+    parts = list(fields.values()) + [body]
+    text = "\n".join(parts)
+    counts = {}
+    for line in text.split("\n"):
+      ws = [(m.start(), m.end()) for m in re.finditer(r"\w+", line)]
+      for a in range(len(ws)):
+        for b in range(a, min(a + 5, len(ws))):
+          if b > a and line[ws[b - 1][1]:ws[b][0]] != " ":
+            break
+          ph = line[ws[a][0]:ws[b][1]]
+          if len(ph) >= 6:
+            counts[ph] = counts.get(ph, 0) + 1
+    facts = {}
+    for ph in sorted([p for p in counts if counts[p] > 1], key=lambda p: -(counts[p] - 1) * len(p))[:80]:
+      pat = r"(?<![\w{])" + re.escape(ph) + r"(?![\w}])"
+      k = fact_key(ph, facts, text)
+      n = len(re.findall(pat, text))
+      if n * (len(ph) - len(k) - 2) - len(k) - len(ph) - 4 - (0 if facts else 6) > 0:
+        facts[k] = ph
+        text = re.sub(pat, "{" + k + "}", text)
+    L = text.split("\n")
+    out, i = {}, 0
+    for k, v in fields.items():
+      n = v.count("\n") + 1
+      out[k] = "\n".join(L[i:i + n])
+      i += n
+    return out, "\n".join(L[i:]), facts
+  fact_key(ph, facts, text):
+    ws = re.findall(r"[a-z]+", ph.lower())
+    base = (ws[-1] if ws else "n")[:6]
+    k = base
+    for c in "bcdefghijklmnopqrstuvwxyz":
+      if k not in facts and "{" + k + "}" not in text:
+        return k
+      k = base + c
+    return k
+  raw_lift(data):
+    z = zlib.compress(data, 9)
+    head, b = ("raw zlib", z) if len(z) < len(data) else ("raw", data)
+    return head, {}, "".join(base64.b64encode(b[i:i + 57]).decode("ascii") + "\n" for i in range(0, len(b), 57))
+  raw_build(p):
+    b = base64.b64decode("".join(p["body"].split()))
+    return zlib.decompress(b) if p["sub"] == "zlib" else b
+  kinds():
+    return {"letter": {"head": ["from", "date", "to", "re"], "foot": ["sign"], "defaults": {"date": "today"}}, "note": {"head": ["title"], "foot": [], "defaults": {}}, "report": {"head": ["title", "author", "date"], "foot": [], "defaults": {"date": "today"}}}
+  months():
+    return ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+  doc_of(p):
+    fields = dict(p["fields"])
+    for k, v in kinds()[p["sub"]]["defaults"].items():
+      fields.setdefault(k, v)
+    return {"kind": p["sub"], "fields": fields, "body": blocks(p["body"].split("\n"))}
+  blocks(L):
+    out, para = [], []
+    for raw in L + [""]:
+      s = raw.strip()
+      hm = re.fullmatch(r"(#{1,3}) (.+)", s)
+      if para and (not s or hm or re.match(r"(- |\d+\. |\||> )", s)):
+        out.append(["para", " ".join(para)])
+        para = []
+      if not s:
+        continue
+      if hm:
+        out.append(["heading", [len(hm.group(1)), hm.group(2)]])
+      elif s.startswith("- "):
+        item(out, "bullets", s[2:])
+      elif re.fullmatch(r"\d+\. .+", s):
+        item(out, "numbers", s.split(". ", 1)[1])
+      elif s.startswith("|"):
+        item(out, "table", [c.strip() for c in s.strip("|").split("|")])
+      elif s.startswith("> "):
+        item(out, "quote", s[2:])
+      else:
+        para.append(s)
+    return out
+  item(out, kind, value):
+    if out and out[-1][0] == kind:
+      out[-1][1].append(value)
+    else:
+      out.append([kind, [value]])
+  when(v):
+    iso = today() if v == "today" else v
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", iso)
+    return f"{int(m.group(3))} {months()[int(m.group(2)) - 1]} {m.group(1)}" if m else v
+  field(d, k):
+    v = d["fields"].get(k)
+    if not v:
+      return []
+    v = when(v) if k == "date" else v
+    return ("Re: " + v if k == "re" else v).split("\n")
+  title_of(d):
+    f = d["fields"]
+    return (f.get("title") or f.get("re") or d["kind"]).split("\n")[0]
+  wrap(text, lead, rest):
+    out, line = [], lead
+    for w in text.split():
+      if len(line) + len(w) + 1 > 72 and line.strip():
+        out.append(line)
+        line = rest
+      line = line + ("" if line.endswith(" ") or not line else " ") + w
+    return out + ([line] if line.strip() else [])
+  txt_lines(d):
+    k = kinds()[d["kind"]]
+    out = []
+    for f in k["head"]:
+      ls = field(d, f)
+      if ls:
+        out += ([ls[0], "=" * len(ls[0])] + ls[1:] if f == "title" else ls) + [""]
+    for kind, data in d["body"]:
+      if kind == "heading":
+        out += [data[1], ("=" if data[0] == 1 else "-") * len(data[1])]
+      elif kind == "para":
+        out += wrap(data, "", "")
+      elif kind == "bullets":
+        for it in data:
+          out += wrap(it, "- ", "  ")
+      elif kind == "numbers":
+        for n, it in enumerate(data, 1):
+          out += wrap(it, f"{n}. ", " " * (len(str(n)) + 2))
+      elif kind == "quote":
+        for it in data:
+          out += wrap(it, "> ", "> ")
+      else:
+        out += table_lines(data)
+      out.append("")
+    for f in k["foot"]:
+      out += field(d, f)
+    return out[:-1] if out and out[-1] == "" else out
+  table_lines(rows):
+    n = max(len(r) for r in rows)
+    rows = [r + [""] * (n - len(r)) for r in rows]
+    w = [max(len(r[c]) for r in rows) for c in range(n)]
+    out = ["  ".join(r[c].ljust(w[c]) for c in range(n)).rstrip() for r in rows]
+    return [out[0], "  ".join("-" * w[c] for c in range(n))] + out[1:]
+  md_lines(d):
+    k = kinds()[d["kind"]]
+    out = []
+    for f in k["head"]:
+      ls = field(d, f)
+      if ls:
+        out += (["# " + ls[0]] + ls[1:] if f == "title" else [x + "  " for x in ls[:-1]] + ls[-1:]) + [""]
+    for kind, data in d["body"]:
+      if kind == "heading":
+        out.append("#" * (data[0] + (1 if "title" in k["head"] else 0)) + " " + data[1])
+      elif kind == "para":
+        out.append(data)
+      elif kind == "bullets":
+        out += ["- " + it for it in data]
+      elif kind == "numbers":
+        out += [f"{n}. {it}" for n, it in enumerate(data, 1)]
+      elif kind == "quote":
+        out += ["> " + it for it in data]
+      else:
+        out += ["| " + " | ".join(data[0]) + " |", "|" + "---|" * len(data[0])] + ["| " + " | ".join(r) + " |" for r in data[1:]]
+      out.append("")
+    for f in k["foot"]:
+      ls = field(d, f)
+      out += [x + "  " for x in ls[:-1]] + ls[-1:]
+    return out[:-1] if out and out[-1] == "" else out
+  html_lines(d):
+    k = kinds()[d["kind"]]
+    e = lambda t: t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+    css = ":root{--ink:#1d1d1f;--paper:#fff;--rule:#d0d0d5}@media (prefers-color-scheme:dark){:root{--ink:#e8e8ea;--paper:#151517;--rule:#3a3a40}}body{background:var(--paper);color:var(--ink);font:16px/1.55 Georgia,serif;max-width:44rem;margin:2rem auto;padding:0 1rem}table{border-collapse:collapse}td,th{border:1px solid var(--rule);padding:.3rem .6rem;text-align:left}blockquote{border-left:3px solid var(--rule);margin-left:0;padding-left:1rem}.head,.foot{white-space:pre-line}"
+    out = ["<!doctype html>", '<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">', f"<title>{e(title_of(d))}</title><style>{css}</style></head><body>"]
+    for f in k["head"]:
+      ls = field(d, f)
+      if ls:
+        out.append(f"<h1>{e(ls[0])}</h1>" if f == "title" else '<p class="head">' + e("\n".join(ls)) + "</p>")
+    for kind, data in d["body"]:
+      if kind == "heading":
+        out.append(f"<h{data[0] + 1}>{e(data[1])}</h{data[0] + 1}>")
+      elif kind == "para":
+        out.append(f"<p>{textfmt.inline(e(data))}</p>")
+      elif kind in ("bullets", "numbers"):
+        tag = "ul" if kind == "bullets" else "ol"
+        out.append(f"<{tag}>" + "".join(f"<li>{textfmt.inline(e(it))}</li>" for it in data) + f"</{tag}>")
+      elif kind == "quote":
+        out.append("<blockquote>" + "".join(f"<p>{e(it)}</p>" for it in data) + "</blockquote>")
+      else:
+        out.append("<table><thead><tr>" + "".join(f"<th>{e(c)}</th>" for c in data[0]) + "</tr></thead><tbody>" + "".join("<tr>" + "".join(f"<td>{e(c)}</td>" for c in r) + "</tr>" for r in data[1:]) + "</tbody></table>")
+    for f in k["foot"]:
+      ls = field(d, f)
+      if ls:
+        out.append('<p class="foot">' + e("\n".join(ls)) + "</p>")
+    return out + ["</body></html>"]
+  doc_lift(t, fmt):
+    L = t.split("\n")
+    if L[-1] == "":
+      L.pop()
+    B, cur = [], []
+    for s in L + [""]:
+      if s.strip():
+        cur.append(s)
+      elif cur:
+        B.append(cur)
+        cur = []
+    md = fmt == "md"
+    fields, sub, i, shift = {}, "note", 0, 1
+    r = -1
+    for j in range(min(len(B), 5)):
+      if B[j][0].startswith("Re: ") or B[j][0].startswith("Dear "):
+        r = j
+        break
+    if r >= 0:
+      sub, shift, head = "letter", 0, B[:r]
+      dates = [j for j in range(len(head)) if len(head[j]) == 1 and iso_of(head[j][0])]
+      at = dates[0] if dates else len(head)
+      fields["date"] = iso_of(head[at][0]) if dates else ""
+      before, after = head[:at], head[at + 1:]
+      if not dates and len(head) > 1:
+        before, after = head[:-1], head[-1:]
+      if before:
+        fields["from"] = unbreak(before[-1], md)
+      if after:
+        fields["to"] = unbreak(after[0], md)
+      i = r
+      if B[r][0].startswith("Re: ") and len(B[r]) == 1:
+        fields["re"] = B[r][0][4:]
+        i = r + 1
+      if len(B) > i + 1:
+        fields["sign"] = unbreak(B[-1], md)
+        B = B[:-1]
+    elif B and (md and len(B[0]) == 1 and B[0][0].startswith("# ") or not md and len(B[0]) == 2 and B[0][1] == "=" * len(B[0][0])):
+      fields["title"], i = B[0][0][2:] if md else B[0][0], 1
+      one = [len(b) == 1 for b in B[1:3]]
+      if one[:1] == [True] and iso_of(B[1][0]):
+        sub, fields["date"], i = "report", iso_of(B[1][0]), 2
+      elif one == [True, True] and iso_of(B[2][0]):
+        sub, fields["author"], fields["date"], i = "report", B[1][0], iso_of(B[2][0]), 3
+    body = []
+    for b in B[i:]:
+      if body:
+        body.append("")
+      body += md_body(b, shift) if md else txt_body(b)
+    return f"doc {sub} {fmt}", fields, "".join(x + "\n" for x in body)
+  unbreak(b, md):
+    return "\n".join(x[:-2] if md and x.endswith("  ") else x for x in b)
+  iso_of(s):
+    m = re.fullmatch(r"([1-9]\d?) ([A-Z][a-z]+) (\d{4})", s)
+    if not m or m.group(2) not in months():
+      return ""
+    return f"{m.group(3)}-{months().index(m.group(2)) + 1:02d}-{int(m.group(1)):02d}"
+  md_body(b, shift):
+    out = []
+    for s in b:
+      hm = re.fullmatch(r"(#{1,6}) (.+)", s)
+      if hm and len(hm.group(1)) > shift:
+        out.append("#" * (len(hm.group(1)) - shift) + " " + hm.group(2))
+      elif not re.fullmatch(r"\|(\s*:?-+:?\s*\|)+", s):
+        out.append(s)
+    return out
+  txt_body(b):
+    out, j = [], 0
+    while j < len(b):
+      s, nx = b[j], b[j + 1] if j + 1 < len(b) else ""
+      if nx and len(nx) == len(s) and re.fullmatch(r"=+|-+", nx) and (nx[0] == "=" or j + 2 == len(b)):
+        out.append(("# " if nx[0] == "=" else "## ") + s)
+        j += 2
+      elif re.fullmatch(r"-+(  -+)*", nx):
+        spans = [m.start() for m in re.finditer(r"-+", nx)] + [None]
+        for x in [s] + b[j + 2:]:
+          out.append("| " + " | ".join(x[spans[c]:spans[c + 1]].strip() for c in range(len(spans) - 1)) + " |")
+        j = len(b)
+      elif s.startswith("> "):
+        out.append(s)
+        j += 1
+      else:
+        lead = re.match(r"- |\d+\. ", s)
+        j += 1
+        while j < len(b) and (b[j].startswith(" ") if lead else not re.match(r"- |\d+\. |> ", b[j])):
+          s += " " + b[j].strip()
+          j += 1
+        out.append(s)
+    return out
+  table_lift(t):
+    fields = {}
+    if "\r\n" in t:
+      fields["eol"], t = "crlf", t.replace("\r\n", "\n")
+    if "\n" not in t or t.startswith("\n"):
+      raise ValueError("no header line")
+    nl = t.index("\n")
+    head, rows = t[:nl], csv_split(t[nl + 1:])
+    cols = csv_split(head)[0]
+    n = len(cols)
+    rules = []
+    if all(len(r) == n for r in rows) and len(set(cols)) == n:
+      ruled = col_rules([[r[c] for r in rows] for c in range(n)])
+      rules = [cols[c] + ": " + ruled[c] for c in range(n) if ruled[c] is not None]
+      keep = [c for c in range(n) if ruled[c] is None]
+      if not any(x == "^" for r in rows for x in r):
+        out = []
+        for i in range(len(rows)):
+          out.append(["^" if i and len(rows[i][c]) > 1 and rows[i][c] == rows[i - 1][c] else rows[i][c] for c in keep])
+        if any(x == "^" for r in out for x in r):
+          fields["same"] = "^"
+        rows = out
+      else:
+        rows = [[r[c] for c in keep] for r in rows]
+    return "table", fields, head + "\n" + "".join(x + "\n" for x in rules) + "\n" + "".join(",".join(r) + "\n" for r in rows)
+  col_rules(columns):
+    out = [col_rule(vals) if len(vals) >= 3 and None not in vals else None for vals in columns]
+    if out and None not in out:
+      out[-1] = None
+    return out
+  col_rule(vals):
+    v0 = vals[0]
+    if all(v == v0 for v in vals):
+      return None if re.fullmatch(r".*\.\.([+-]\d+)?", v0) else v0
+    q = '"' if v0.startswith('"') else ""
+    if all(re.fullmatch(r"-?[1-9]\d*|0", v) for v in vals):
+      nums = [int(v) for v in vals]
+    elif all(re.fullmatch(q + r"\d{4}-\d{2}-\d{2}" + q, v) for v in vals):
+      nums = [datetime.date.fromisoformat(v.strip('"')).toordinal() for v in vals]
+    else:
+      return None
+    step = nums[1] - nums[0]
+    if any(nums[i] - nums[i - 1] != step for i in range(1, len(nums))):
+      return None
+    return v0 + ".." + ("" if step == 1 else ("+" if step > 0 else "") + str(step))
+  rule_value(rule, i):
+    m = re.fullmatch(r"(.*)\.\.([+-]\d+)?", rule)
+    if not m:
+      return rule
+    step = int(m.group(2)) * i if m.group(2) else i
+    dm = re.fullmatch(r'("?)(\d{4}-\d{2}-\d{2})\1', m.group(1))
+    if dm:
+      return dm.group(1) + (datetime.date.fromisoformat(dm.group(2)) + datetime.timedelta(days=step)).isoformat() + dm.group(1)
+    return str(int(m.group(1)) + step)
+  csv_split(t):
+    if '"' not in t:
+      L = t.split("\n")
+      if L[-1] == "":
+        L.pop()
+      return [x.split(",") for x in L]
+    rows, row, cell, q = [], [], "", False
+    for ch in t:
+      if q:
+        cell += ch
+        q = ch != '"'
+      elif ch == '"':
+        cell += ch
+        q = True
+      elif ch == ",":
+        row.append(cell)
+        cell = ""
+      elif ch == "\n":
+        rows.append(row + [cell])
+        row, cell = [], ""
+      else:
+        cell += ch
+    if cell or row:
+      rows.append(row + [cell])
+    return rows
+  table_parse(p):
+    body = p["body"]
+    nl = body.index("\n")
+    head, rest, rules = body[:nl], body[nl + 1:], {}
+    cols = csv_split(head)[0]
+    while rest and not rest.startswith("\n"):
+      line, rest = rest.split("\n", 1)
+      at = [c for c in range(len(cols)) if line.startswith(cols[c] + ": ")]
+      if not at:
+        fail(f"table rule {line!r} names no column")
+      c = max(at, key=lambda c: len(cols[c]))
+      rules[c] = line[len(cols[c]) + 2:]
+    same, rows, prev = p["fields"].get("same"), [], None
+    for r in csv_split(rest[1:]):
+      if rules or same:
+        full, k = [], 0
+        for c in range(len(cols)):
+          if c in rules:
+            full.append(rule_value(rules[c], len(rows)))
+          else:
+            full.append(prev[c] if same and r[k] == same and prev else r[k])
+            k += 1
+        r = full
+      rows.append(r)
+      prev = r
+    return head, cols, rows
+  table_csv(p):
+    head, cols, rows = table_parse(p)
+    eol = "\r\n" if p["fields"].get("eol") == "crlf" else "\n"
+    return "".join(x + eol for x in [head] + [",".join(r) for r in rows])
+  table_doc(p):
+    head, cols, rows = table_parse(p)
+    cell = lambda c: c[1:-1].replace('""', '"') if c.startswith('"') else c
+    return {"kind": "note", "fields": {}, "body": [["table", [[cell(c) for c in r] for r in [cols] + rows]]]}
+  data_lift(t):
+    obj, fields = json.loads(t), {}
+    for ind in (2, 4, None):
+      for asc in (True, False):
+        s = json.dumps(obj, indent=ind, ensure_ascii=asc)
+        if s == t or s + "\n" == t:
+          if ind != 2:
+            fields["indent"] = str(ind or "none")
+          if not asc:
+            fields["ascii"] = "no"
+          if s == t:
+            fields["newline"] = "no"
+          out = []
+          data_lines(obj, None, 0, out)
+          return "data", fields, "".join(x + "\n" for x in out)
+    raise ValueError("not json.dumps output (indent 2, 4 or none)")
+  key_text(k):
+    return k if re.fullmatch(r"[A-Za-z_][\w.-]*", k) else json.dumps(k, ensure_ascii=False)
+  shape_of(v):
+    if len(v) < 2 or not all(isinstance(x, dict) and x for x in v):
+      return None
+    ks = list(v[0].keys())
+    return ks if all(list(x.keys()) == ks for x in v) else None
+  data_lines(v, pre, ind, out):
+    sp = " " * ind
+    if pre is None:
+      if isinstance(v, dict) and v:
+        for k, x in v.items():
+          data_lines(x, key_text(k) + ":", 0, out)
+      else:
+        data_lines(v, "-", 0, out)
+      return
+    shape = shape_of(v) if isinstance(v, list) else None
+    if isinstance(v, dict) and v:
+      out.append(sp + pre)
+      for k, x in v.items():
+        data_lines(x, key_text(k) + ":", ind + 1, out)
+    elif shape:
+      rules = col_rules([[None if isinstance(x[k], (dict, list)) else json.dumps(x[k], ensure_ascii=False) for x in v] for k in shape])
+      out.append(sp + pre + " * " + ", ".join(key_text(shape[c]) + ("" if rules[c] is None else " = " + rules[c]) for c in range(len(shape))))
+      for x in v:
+        out.append(sp + " " + ", ".join(json.dumps(x[shape[c]], ensure_ascii=False) for c in range(len(shape)) if rules[c] is None))
+    elif isinstance(v, list) and any(isinstance(x, (dict, list)) for x in v):
+      out.append(sp + pre + " -")
+      for x in v:
+        data_lines(x, "-", ind + 1, out)
+    else:
+      out.append(sp + pre + " " + json.dumps(v, ensure_ascii=False))
+  depth(s):
+    return len(s) - len(s.lstrip(" "))
+  data_dict(L, i, ind):
+    d = {}
+    while i < len(L) and depth(L[i]) == ind and not L[i][ind:].startswith("-"):
+      s = L[i][ind:]
+      m = re.match(r'("(?:[^"\\]|\\.)*"|[^":\s][^:]*):', s)
+      if not m:
+        fail(f"data line {i + 1}: {s!r} is not `KEY: VALUE`")
+      k = json.loads(m.group(1)) if s.startswith('"') else m.group(1)
+      d[k], i = data_value(L, i + 1, ind, s[m.end():])
+    return d, i
+  data_value(L, i, ind, rest):
+    if rest == "":
+      return data_dict(L, i, ind + 1)
+    out = []
+    if rest == " -":
+      while i < len(L) and depth(L[i]) == ind + 1:
+        v, i = data_value(L, i + 1, ind + 1, L[i][ind + 2:])
+        out.append(v)
+      return out, i
+    if rest.startswith(" * "):
+      spec = re.findall(r'("(?:[^"\\]|\\.)*"|[A-Za-z_][\w.-]*)(?: = ((?:"(?:[^"\\]|\\.)*"|[^",\s])+))?', rest[3:])
+      while i < len(L) and depth(L[i]) == ind + 1:
+        vals, row, j = json.loads("[" + L[i][ind + 1:] + "]"), {}, 0
+        for k, rule in spec:
+          if rule:
+            row[json.loads(k) if k.startswith('"') else k] = json.loads(rule_value(rule, len(out)))
+          else:
+            row[json.loads(k) if k.startswith('"') else k] = vals[j]
+            j += 1
+        out.append(row)
+        i += 1
+      return out, i
+    return json.loads(rest[1:]), i
+  data_build(p):
+    L = p["body"].split("\n")
+    if L[-1] == "":
+      L.pop()
+    obj = data_value(L, 1, 0, L[0][1:])[0] if L[0].startswith("-") else data_dict(L, 0, 0)[0]
+    ind = p["fields"].get("indent", "2")
+    s = json.dumps(obj, indent=None if ind == "none" else int(ind), ensure_ascii=p["fields"].get("ascii") != "no")
+    return s if p["fields"].get("newline") == "no" else s + "\n"
+  packed(plan, data):
+    best = b"DXS" + data
+    boxes = [] if plan.startswith("raw") else [(b"DXP", plan.encode("utf-8"))]
+    jb = jpeg_box(data)
+    if jb:
+      best = jb if len(jb) < len(best) else best
+    else:
+      pay = zpayload(data)
+      boxes.append((b"DXZ", pay) if pay else (b"DXR", data))
+    for mode, src in boxes:
+      hint = cm_hint(src, data)
+      head = mode + varint(hint) + varint(len(src))
+      coded = cm(src, -1, hint, len(best) - len(head))
+      if coded is not None and len(head) + len(coded) < len(best):
+        best = head + coded
+    return best
+  unpacked(box):
+    mode = box[:3]
+    if mode == b"DXS":
+      return plan_text(*raw_lift(box[3:]))
+    if mode == b"DXJ":
+      return plan_text(*raw_lift(jpeg_unbox(box)))
+    hint, at = unvarint(box, 3)
+    n, at = unvarint(box, at)
+    out = cm(box[at:], n, hint, 0)
+    if mode == b"DXP":
+      return out.decode("utf-8")
+    return plan_text(*raw_lift(zbuild(out) if mode == b"DXZ" else out))
+  varint(n):
+    out = []
+    while n >= 128:
+      out.append(n & 127 | 128)
+      n >>= 7
+    return bytes(out + [n])
+  unvarint(b, at):
+    n, shift = 0, 0
+    while b[at] >= 128:
+      n |= (b[at] & 127) << shift
+      at += 1
+      shift += 7
+    return n | (b[at] << shift), at + 1
+  u32(d, at):
+    return d[at] << 24 | d[at + 1] << 16 | d[at + 2] << 8 | d[at + 3]
+  le(d, at, n):
+    return sum(d[at + i] << 8 * i for i in range(n))
+  be4(n):
+    return bytes([n >> 24 & 255, n >> 16 & 255, n >> 8 & 255, n & 255])
+  chunk(kind, body):
+    return be4(len(body)) + kind + body + be4(zlib.crc32(kind + body))
+  png_join(data):
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+      return data, 0
+    at, idat = 8, []
+    while at + 12 <= len(data):
+      n = u32(data, at)
+      if at + 12 + n > len(data):
+        return data, 0
+      if data[at + 4:at + 8] == b"IDAT":
+        if zlib.crc32(data[at + 4:at + 8 + n]) != u32(data, at + 8 + n):
+          return data, 0
+        idat.append((at, n))
+      at += 12 + n
+    if len(idat) < 2:
+      return data, 0
+    size, joined = idat[0][1], bytearray()
+    for i in range(len(idat)):
+      a, n = idat[i]
+      if i and (a != idat[i - 1][0] + 12 + size or not 0 < n <= size or idat[i - 1][1] != size):
+        return data, 0
+      joined += data[a + 8:a + 8 + n]
+    a, b = idat[0][0], idat[-1][0] + 12 + idat[-1][1]
+    return data[:a] + chunk(b"IDAT", bytes(joined)) + data[b:], size
+  png_split(data, size):
+    at = 8
+    while data[at + 4:at + 8] != b"IDAT":
+      at += 12 + u32(data, at)
+    n = u32(data, at)
+    out = bytearray(data[:at])
+    for k in range(0, n, size):
+      out += chunk(b"IDAT", data[at + 8 + k:at + 8 + min(k + size, n)])
+    return bytes(out) + data[at + 12 + n:]
+  zstreams(data):
+    n, cands = len(data), []
+    i = data.find(b"\x1f\x8b\x08")
+    while i >= 0:
+      fl, j = data[i + 3] if i + 3 < n else 255, i + 10
+      if fl < 32:
+        if fl & 4 and j + 2 <= n:
+          j += 2 + le(data, j, 2)
+        for bit in (8, 16):
+          if fl & bit:
+            z = data.find(b"\x00", j)
+            j = z + 1 if z >= 0 else n
+        cands.append((j + (2 if fl & 2 else 0), 15))
+      i = data.find(b"\x1f\x8b\x08", i + 1)
+    i = data.find(b"PK\x03\x04")
+    while 0 <= i <= n - 30:
+      if le(data, i + 8, 2) == 8:
+        cands.append((i + 30 + le(data, i + 26, 2) + le(data, i + 28, 2), 15))
+      i = data.find(b"PK\x03\x04", i + 1)
+    for c in range(8, 128, 16):
+      i = data.find(bytes([c]))
+      while 0 <= i < n - 2:
+        if (c * 256 + data[i + 1]) % 31 == 0 and not data[i + 1] & 32:
+          cands.append((i + 2, (c >> 4) + 8))
+        i = data.find(bytes([c]), i + 1)
+    out, end = [], 0
+    for s, w in sorted(cands):
+      hit = zstream(data, s, w) if s >= end else None
+      if hit:
+        out.append(hit)
+        end = hit[1]
+    return out
+  zstream(data, s, w):
+    try:
+      d = zlib.decompressobj(-w)
+      raw = d.decompress(data[s:s + 4096])
+      e = min(s + 4096, len(data))
+      if not d.eof:
+        raw += d.decompress(data[e:])
+        e = len(data)
+    except Exception:
+      return None
+    e -= len(d.unused_data)
+    if not d.eof or e - s < 32:
+      return None
+    for strat in (0, 1):
+      for mem in (8, 9):
+        for lv in (6, 9, 1, 2, 3, 4, 5, 7, 8):
+          if deflates(raw, [lv, mem, strat, w], data[s:e]):
+            return s, e, raw, [lv, mem, strat, w]
+    return None
+  deflates(raw, p, z):
+    c = zlib.compressobj(p[0], 8, -p[3], p[1], p[2])
+    at = 0
+    for k in range(0, len(raw), 16384):
+      o = c.compress(raw[k:k + 16384])
+      if o != z[at:at + len(o)]:
+        return False
+      at += len(o)
+    return z[at:] == c.flush()
+  zpayload(data):
+    flat, size = png_join(data)
+    found = zstreams(flat)
+    if not found and not size:
+      return None
+    head, body, at = varint(size) + varint(len(found)), bytearray(), 0
+    for s, e, raw, p in found:
+      head += varint(s - at) + varint(len(raw)) + bytes(p)
+      body += flat[at:s]
+      body += raw
+      at = e
+    body += flat[at:]
+    pay = head + bytes(body)
+    return pay if zbuild(pay) == data else None
+  zbuild(pay):
+    size, at = unvarint(pay, 0)
+    k, at = unvarint(pay, at)
+    spans = []
+    for i in range(k):
+      gap, at = unvarint(pay, at)
+      n, at = unvarint(pay, at)
+      spans.append((gap, n, pay[at:at + 4]))
+      at += 4
+    out = bytearray()
+    for gap, n, p in spans:
+      out += pay[at:at + gap]
+      c = zlib.compressobj(p[0], 8, -p[3], p[1], p[2])
+      out += c.compress(pay[at + gap:at + gap + n]) + c.flush()
+      at += gap + n
+    out += pay[at:]
+    return png_split(bytes(out), size) if size else bytes(out)
+  jpeg_head(d):
+    if d[:3] != b"\xff\xd8\xff":
+      return None
+    at, fr, ri, hc, hv, qt = 2, None, 0, [0] * 136, [0] * 2048, {}
+    while at + 4 <= len(d):
+      m = d[at + 1]
+      if d[at] != 255 or m < 192 or 208 <= m <= 217:
+        return None
+      if m == 255:
+        at += 1
+        continue
+      n = d[at + 2] << 8 | d[at + 3]
+      s = d[at + 4:at + 2 + n]
+      if n < 2 or len(s) != n - 2:
+        return None
+      if m in (192, 193):
+        if fr or len(s) < 6 or s[0] != 8 or len(s) != 6 + 3 * s[5]:
+          return None
+        fr = {"y": s[1] << 8 | s[2], "x": s[3] << 8 | s[4], "c": [(s[6 + 3 * i], s[7 + 3 * i] >> 4, s[7 + 3 * i] & 15, s[8 + 3 * i]) for i in range(s[5])]}
+      elif 194 <= m <= 207 and m not in (196, 200, 204):
+        return None
+      elif m == 196:
+        k = 0
+        while k + 17 <= len(s):
+          t, tot = (s[k] >> 4) * 4 + (s[k] & 15), sum(s[k + 1:k + 17])
+          if s[k] >> 4 > 1 or s[k] & 15 > 3 or tot > 256 or k + 17 + tot > len(s):
+            return None
+          hc[t * 17 + 1:t * 17 + 17] = list(s[k + 1:k + 17])
+          hv[t * 256:t * 256 + tot] = list(s[k + 17:k + 17 + tot])
+          k += 17 + tot
+      elif m == 219:
+        k = 0
+        while k < len(s):
+          w = s[k] >> 4
+          if w > 1 or s[k] & 15 > 3 or k + 65 + 64 * w > len(s):
+            return None
+          qt[s[k] & 15] = [s[k + 1 + i] if not w else s[k + 1 + 2 * i] << 8 | s[k + 2 + 2 * i] for i in range(64)]
+          k += 65 + 64 * w
+      elif m == 221 and n == 4:
+        ri = s[0] << 8 | s[1]
+      elif m == 218:
+        ns = s[0] if s else 0
+        if not fr or not fr["y"] or not fr["x"] or len(s) != 4 + 2 * ns or s[1 + 2 * ns:] != b"\x00\x3f\x00":
+          return None
+        ids = [c[0] for c in fr["c"]]
+        if ns != len(ids) or sorted(s[1:1 + 2 * ns:2]) != sorted(ids) or len(set(ids)) != ns:
+          return None
+        fc = [fr["c"][ids.index(s[1 + 2 * i])] for i in range(ns)]
+        hw, q = [c[1:3] for c in fc], []
+        for c in fc:
+          if c[3] not in qt or 0 in qt[c[3]]:
+            return None
+          q += qt[c[3]]
+        if any(h < 1 or h > 4 or v < 1 or v > 4 for h, v in hw):
+          return None
+        sl = []
+        for i in range(ns):
+          sl += [s[2 + 2 * i] >> 4, 4 + (s[2 + 2 * i] & 15)]
+        return {"at": at + 2 + n, "x": fr["x"], "y": fr["y"], "samp": hw, "sl": sl, "ri": ri, "hc": hc, "vals": hv, "q": q}
+      at += 2 + n
+    return None
+  jpeg_grid(j):
+    hs, vs, x, y = [h | 0 for h, v in j["samp"]], [v | 0 for h, v in j["samp"]], j["x"] | 0, j["y"] | 0
+    ns, hm, vm = len(hs), 1, 1
+    for c in range(ns):
+      hm, vm = max(hm, hs[c]), max(vm, vs[c])
+    if ns == 1:
+      mx, my = ((x * hs[0] + hm - 1) // hm + 7) // 8, ((y * vs[0] + vm - 1) // vm + 7) // 8
+      hs[0], vs[0] = 1, 1
+    else:
+      mx, my = (x + 8 * hm - 1) // (8 * hm), (y + 8 * vm - 1) // (8 * vm)
+    mb, base, gw, n = [], [0] * ns, [0] * ns, 0
+    for c in range(ns):
+      for i in range(hs[c] * vs[c]):
+        mb.append(c)
+      base[c], gw[c] = n, mx * hs[c]
+      n += mx * hs[c] * my * vs[c]
+    grid, bc, up, lf = [-1] * n, [], [], []
+    for r in range(my):
+      for q in range(mx):
+        for c in range(ns):
+          for i in range(vs[c]):
+            for k in range(hs[c]):
+              bx, by = q * hs[c] + k, r * vs[c] + i
+              at = base[c] + by * gw[c] + bx
+              grid[at] = len(bc)
+              up.append(grid[at - gw[c]] if by else -1)
+              lf.append(grid[at - 1] if bx else -1)
+              bc.append(c)
+    j["mb"], j["nm"] = list(mb), mx * my
+    return list(bc), list(up), list(lf)
+  jpeg_scan(data, j):
+    d, n, at, nm, ri = [data[i] & 255 for i in range(len(data))], len(data), j["at"] | 0, j["nm"] | 0, j["ri"] | 0
+    hc, vals, M, S = [v | 0 for v in j["hc"]], [v | 0 for v in j["vals"]], [c | 0 for c in j["mb"]], [c | 0 for c in j["sl"]]
+    mc, mx, vp = [0] * 136, [-1] * 136, [0] * 136
+    for t in range(8):
+      code, k = 0, 0
+      for l in range(1, 17):
+        mc[t * 17 + l], vp[t * 17 + l] = code, k
+        code += hc[t * 17 + l]
+        k += hc[t * 17 + l]
+        mx[t * 17 + l] = code - 1 if hc[t * 17 + l] else -1
+        code *= 2
+    nb = len(M)
+    co, pred = [0] * (64 * nb * nm), [0] * 4
+    pos, acc, bits, ones, zeros, rst = at, 0, 0, True, True, 0
+    for g in range(nm + 1):
+      if g == nm or ri and g and g % ri == 0:
+        ones = ones and acc & ((1 << bits) - 1) == (1 << bits) - 1
+        zeros = zeros and acc & ((1 << bits) - 1) == 0
+        if g == nm:
+          break
+        if pos + 1 >= n or d[pos] != 255 or d[pos + 1] != 208 + (rst & 7):
+          return None
+        pos, bits, rst, pred = pos + 2, 0, rst + 1, [0] * 4
+      for i in range(nb):
+        c, o, k = M[i], (g * nb + i) * 64, 0
+        while k < 64:
+          t = S[2 * c] if k == 0 else S[2 * c + 1]
+          code, l, sym = 0, 0, -1
+          while sym < 0:
+            if not bits:
+              if pos >= n or d[pos] == 255 and (pos + 1 >= n or d[pos + 1]):
+                return None
+              acc, bits = d[pos], 8
+              pos += 2 if d[pos] == 255 else 1
+            bits -= 1
+            code, l = code * 2 + (acc >> bits & 1), l + 1
+            if l > 16:
+              return None
+            if code <= mx[t * 17 + l]:
+              sym = vals[t * 256 + vp[t * 17 + l] + code - mc[t * 17 + l]]
+          r, z = sym >> 4 if k else 0, sym & 15
+          v = 0
+          for e in range(z):
+            if not bits:
+              if pos >= n or d[pos] == 255 and (pos + 1 >= n or d[pos + 1]):
+                return None
+              acc, bits = d[pos], 8
+              pos += 2 if d[pos] == 255 else 1
+            bits -= 1
+            v = v * 2 + (acc >> bits & 1)
+          if z and v < 1 << (z - 1):
+            v -= (1 << z) - 1
+          if k == 0:
+            pred[c] += v
+            if pred[c] >= 16384 or pred[c] <= -16384:
+              return None
+            co[o], k = pred[c], 1
+          elif z == 0 and r == 0:
+            k = 64
+          elif k + r > 63:
+            return None
+          else:
+            k += r
+            co[o + k] = v
+            k += 1
+    if not ones and not zeros:
+      return None
+    return pos, 1 if ones else 0, list(co)
+  jpeg_emit(co, j, pad):
+    hc, hv, M, S, C = [v | 0 for v in j["hc"]], [v | 0 for v in j["vals"]], [c | 0 for c in j["mb"]], [c | 0 for c in j["sl"]], [co[i] | 0 for i in range(len(co))]
+    nm, ri, fill, hs, hk = j["nm"] | 0, j["ri"] | 0, 255 * (pad | 0), [0] * 2048, [0] * 2048
+    for t in range(8):
+      code, k = 0, 0
+      for l in range(1, 17):
+        for i in range(hc[t * 17 + l]):
+          hk[t * 256 + hv[t * 256 + k]], hs[t * 256 + hv[t * 256 + k]] = code, l
+          code, k = code + 1, k + 1
+        code *= 2
+    nb = len(M)
+    sy, va, pred, out = [0] * 80, [0] * 80, [0] * 4, []
+    acc, bits, rst = 0, 0, 0
+    for g in range(nm + 1):
+      if g == nm or ri and g and g % ri == 0:
+        if bits:
+          b = (acc << (8 - bits) | fill >> bits) & 255
+          out.append(b)
+          if b == 255:
+            out.append(0)
+        if g == nm:
+          break
+        out.append(255)
+        out.append(208 + (rst & 7))
+        acc, bits, rst, pred = 0, 0, rst + 1, [0] * 4
+      for i in range(nb):
+        c, o = M[i], (g * nb + i) * 64
+        v = C[o] - pred[c]
+        pred[c] = C[o]
+        sy[0], va[0], ne, r = S[2 * c] * 256 + nbits(v if v > 0 else -v), v, 1, 0
+        for k in range(1, 64):
+          v = C[o + k]
+          if v == 0:
+            r += 1
+            continue
+          while r > 15:
+            sy[ne], va[ne], ne, r = S[2 * c + 1] * 256 + 240, 0, ne + 1, r - 16
+          sy[ne], va[ne], ne, r = S[2 * c + 1] * 256 + r * 16 + nbits(v if v > 0 else -v), v, ne + 1, 0
+        if r:
+          sy[ne], va[ne], ne = S[2 * c + 1] * 256, 0, ne + 1
+        for e in range(ne):
+          z, v = sy[e] & 15, va[e]
+          acc = acc << (hs[sy[e]] + z) | hk[sy[e]] << z | (v if v >= 0 else v + (1 << z) - 1)
+          bits += hs[sy[e]] + z
+          while bits >= 8:
+            bits -= 8
+            b = acc >> bits & 255
+            out.append(b)
+            if b == 255:
+              out.append(0)
+          acc &= (1 << bits) - 1
+    return bytes(out)
+  jpeg_build(meta, j, co):
+    a = j["at"]
+    return meta[:a] + jpeg_emit(co, j, meta[a]) + meta[a + 1:]
+  jpeg_box(data):
+    j = jpeg_head(data)
+    if not j:
+      return None
+    bc, up, lf = jpeg_grid(j)
+    got = jpeg_scan(data, j)
+    if not got:
+      return None
+    end, pad, co = got
+    meta = data[:j["at"]] + bytes([pad]) + data[end:]
+    if jpeg_build(meta, j, co) != data:
+      return None
+    hint = cm_hint(meta, meta)
+    head = cm(meta, -1, hint, 1 << 60)
+    return b"DXJ" + varint(len(meta)) + varint(hint) + varint(len(head)) + head + bytes(jpeg_cm(b"", co, bc, up, lf, j["q"]))
+  jpeg_unbox(box):
+    n, at = unvarint(box, 3)
+    hint, at = unvarint(box, at)
+    k, at = unvarint(box, at)
+    meta = cm(box[at:at + k], n, hint, 0)
+    j = jpeg_head(meta)
+    bc, up, lf = jpeg_grid(j)
+    return jpeg_build(meta, j, jpeg_cm(box[at + k:], [], bc, up, lf, j["q"]))
+  cm_hint(src, data):
+    odd, lines = 0, 1
+    for b in src:
+      if b == 10:
+        lines += 1
+      elif b < 9 or 13 < b < 32 or b == 127:
+        odd += 1
+    if odd * 50 <= len(src) and len(src) <= lines * 160:
+      return 0
+    return 1 + 2 * rec_len(data, src)
+  rec_len(data, src):
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
+      return 1 + (u32(data, 16) * {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(data[25], 1) * data[24] + 7) // 8
+    if data[:2] == b"BM" and len(data) > 30:
+      return max(0, min(le(data, 18, 4), 65536) * le(data, 28, 2) + 31) // 32 * 4
+    n = len(src)
+    last, seen = [-1] * 256, {}
+    for k in range(min(n, 65536)):
+      b = src[k]
+      if last[b] >= 0 and k - last[b] >= 8:
+        seen[k - last[b]] = seen.get(k - last[b], 0) + 1
+      last[b] = k
+    step = max(1, n // 16384)
+    best, low = 0, ent([src[k] for k in range(0, n, step)])
+    for g in sorted(seen, key=lambda g: (-seen[g], g))[:8]:
+      e = ent([(src[k] - src[k - g]) & 255 for k in range(g, n, step)])
+      if e < low:
+        best, low = g, e
+    return best
+  ent(xs):
+    h = [0] * 256
+    for x in xs:
+      h[x] += 1
+    return (len(xs) * ilog(len(xs)) - sum(c * ilog(c) for c in h if c)) // max(len(xs), 1)
+  ilog(c):
+    b = c.bit_length()
+    return (b - 1) * 256 + (c << 8 >> (b - 1)) - 256 if c else 0
+  nbits(a):
+    n = 0
+    while a:
+      a >>= 1
+      n += 1
+    return n
+  qdiv(a, d):
+    return (2 * a + d) // (2 * d)
+  squash(d):
+    if d > 2047:
+      return 4095
+    if d < -2047:
+      return 1
+    t = [1, 2, 3, 6, 10, 16, 27, 45, 73, 120, 194, 310, 488, 747, 1101, 1546, 2047, 2549, 2994, 3348, 3607, 3785, 3901, 3975, 4022, 4050, 4068, 4079, 4085, 4089, 4092, 4093, 4094]
+    w = d & 127
+    i = (d >> 7) + 16
+    return (t[i] * (128 - w) + t[i + 1] * w + 64) >> 7
+  fold(i, v):
+    v = (v ^ (v >> 26) ^ (v >> 52)) & 67108863
+    return (v * 46737275 + i * 116716195) >> 6
+  cm(data, n, hint, cap):
+    return cm_bin(data, n, hint >> 1, cap) if hint & 1 else cm_text(data, n, cap)
+  cm_text(data, n, cap):
+    enc, P, data = n < 0, prime().encode("utf-8"), list(data)
+    src, np = list(P) + data if enc else list(P), len(P)
+    total = np + (len(data) if enc else n)
+    sq = [squash(d) for d in range(-2047, 2048)]
+    st, pi = [0] * 4096, 0
+    for x in range(-2047, 2048):
+      v = sq[x + 2047]
+      for j in range(pi, v + 1):
+        st[j] = x
+      pi = v + 1
+    for j in range(pi, 4096):
+      st[j] = 2047
+    N, MASK = 11, (1 << 22) - 1
+    t = [32768 << 6] * (MASK + 1)
+    rate = [131072 // (2 * k + 3) for k in range(64)]
+    w = [[16000] * (N + 1) for _ in range(1024)]
+    w2 = [[16000] * (N + 1) for _ in range(2048)]
+    apm = [squash((j - 16) * 128) * 16 for j in range(33)] * 65536
+    mt, mm = [0] * 262144, [32768 << 6] * 32
+    x1, x2, x, at, out, hist = 0, 4294967295, 0, 0, [], []
+    if not enc:
+      for k in range(4):
+        x = (x << 8) | (data[at] if at < len(data) else 255)
+        at += 1
+    c4, o5, wh, pu, col, pos, ls, pls, fs, pfs = 0, 0, 0, 0, 0, 0, 0, 0, [0], [0]
+    ind, pind, lead, fb, last, plast, mp, ml = 0, 0, 1, 0, 0, 0, 0, 0
+    H, ix, s = [0] * N, [0] * N, [0] * (N + 1)
+    for k in range(total):
+      fa = hist[pfs[col] + pos] if col < len(pfs) and pfs[col] + pos < ls else 0
+      c1, up = c4 & 255, pls + len(hist) - ls
+      xa = hist[up] if up < ls else 0
+      xb = hist[up + 1] if up + 1 < ls else 0
+      vals = [0, c1, c4 & 65535, c4 & 16777215, o5, col | (min(pos, 255) << 8) | (fa << 16) | (c1 << 24),
+              (min(len(hist) - ls, 63) if lead else 64 + c1) | (pind << 8) | (plast << 16) | (lead << 24),
+              wh | (pu << 24), fb ^ (wh << 1) ^ (c1 << 40), ind | (wh << 8), xa | (xb << 8) | (c1 << 16)]
+      for i in range(N):
+        v = vals[i] ^ (vals[i] >> 26) ^ (vals[i] >> 52)
+        H[i] = ((v & 67108863) * 46737275 + i * 116716195) >> 6
+      pb = hist[mp] + 256 if ml else 0
+      ws0 = (lead * 2 + (1 if ml else 0)) * 256
+      mi = (ml if ml < 15 else 15) * 2
+      byte = src[k] if k < len(src) else 0
+      wt = w2[c1 * 8 + (col if col < 7 else 7)]
+      c0 = 1
+      for j in range(8):
+        ws = w[ws0 + c0]
+        eb = (pb >> (7 - j)) & 1 if pb >> (8 - j) == c0 else -1
+        s[N] = st[mm[mi + eb] >> 10] if eb >= 0 else 0
+        da = s[N] * ws[N]
+        db = s[N] * wt[N]
+        h = c0 * 2654435
+        for i in range(N):
+          q = (H[i] ^ h) & MASK
+          ix[i] = q
+          si = st[t[q] >> 10]
+          s[i] = si
+          da += si * ws[i]
+          db += si * wt[i]
+        da = da >> 16
+        db = db >> 16
+        da = 2047 if da > 2047 else -2047 if da < -2047 else da
+        db = 2047 if db > 2047 else -2047 if db < -2047 else db
+        pm = sq[((da + db) >> 1) + 2047]
+        a = (st[pm] + 2048) * 32
+        ai = (c1 * 256 + c0) * 33 + (a >> 12)
+        aw = a & 4095
+        p = (pm + ((apm[ai] * (4096 - aw) + apm[ai + 1] * aw) >> 16)) >> 1
+        p = 1 if p < 1 else 4095 if p > 4095 else p
+        if k < np or enc:
+          bit = (byte >> (7 - j)) & 1
+        if k >= np:
+          xmid = x1 + ((x2 - x1) >> 12) * p
+          if not enc:
+            bit = 1 if x <= xmid else 0
+          if bit:
+            x2 = xmid
+          else:
+            x1 = xmid + 1
+          while ((x1 ^ x2) & 4278190080) == 0:
+            if enc:
+              out.append(x2 >> 24)
+            else:
+              x = ((x << 8) & 4294967295) | (data[at] if at < len(data) else 255)
+              at += 1
+            x1 = (x1 << 8) & 4294967295
+            x2 = ((x2 << 8) & 4294967295) | 255
+        y = bit * 65535
+        ga = (bit << 12) - sq[da + 2047]
+        gb = (bit << 12) - sq[db + 2047]
+        apm[ai] += ((y - apm[ai]) * (4096 - aw)) >> 16
+        apm[ai + 1] += ((y - apm[ai + 1]) * aw) >> 16
+        ws[N] += (s[N] * ga) >> 10
+        wt[N] += (s[N] * gb) >> 10
+        for i in range(N):
+          si = s[i]
+          q = ix[i]
+          ws[i] += (si * ga) >> 10
+          wt[i] += (si * gb) >> 10
+          v = t[q]
+          t[q] = v + ((((y - (v >> 6)) * rate[v & 63]) >> 16) << 6) + (1 if v & 63 < 30 else 0)
+        if eb >= 0:
+          v = mm[mi + eb]
+          mm[mi + eb] = v + ((((y - (v >> 6)) * rate[v & 63]) >> 16) << 6) + (1 if v & 63 < 30 else 0)
+        c0 = c0 * 2 + bit
+      b = c0 - 256
+      if enc and len(out) >= cap:
+        return None   # this box cannot beat the best one so far
+      hist.append(b)
+      hl = len(hist)
+      c4 = ((c4 << 8) | b) & 4294967295
+      o5 = ((o5 << 8) | b) & 1099511627775
+      ml = ml + 1 if ml and hist[mp] == b else 0
+      mp += 1
+      h = fold(30, c4 & 16777215) & 262143
+      if not ml and hl >= 3 and mt[h]:
+        c = mt[h]
+        while ml < 16 and c - 1 - ml >= 0 and hist[c - 1 - ml] == hist[hl - 1 - ml]:
+          ml += 1
+        ml, mp = (ml, c) if ml >= 3 else (0, 0)
+      mt[h] = hl
+      if 48 <= b <= 57 or 65 <= b <= 90 or 97 <= b <= 122 or b >= 128 or b == 95:
+        wh = (wh * 773 + (b | 32)) & 16777215
+      else:
+        wh = 0
+        if b != 32:
+          pu = ((pu << 8) | b) & 65535
+      if b not in (32, 10, 9, 13):
+        last = b
+      if b == 10:
+        pls, ls, pfs, fs, col, pos = ls, hl, fs, [hl], 0, 0
+        pind, plast, ind, lead, fb = pind if lead else ind, last, 0, 1, 0
+      else:
+        if b in (44, 124, 9):
+          col += 1
+          pos = 0
+          fs.append(hl)
+        else:
+          pos += 1
+        if lead:
+          ind += 1 if b == 32 else 0
+          lead, fb = (1, 0) if b == 32 else (0, b)
+    if enc:
+      out.append(x1 >> 24)
+    return bytes(out if enc else hist[np:])
+  cm_bin(data, n, r2, cap):
+    enc = n < 0
+    total = len(data) if enc else n
+    sq = [squash(d) for d in range(-2047, 2048)]
+    st, pi = [0] * 4096, 0
+    for x in range(-2047, 2048):
+      v = sq[x + 2047]
+      for j in range(pi, v + 1):
+        st[j] = x
+      pi = v + 1
+    for j in range(pi, 4096):
+      st[j] = 2047
+    N, MASK = 8, (1 << 22) - 1
+    t = [32768 << 6] * (MASK + 1)
+    w = [[24000] * N for _ in range(8)]
+    apm = [squash((j - 16) * 128) * 16 for j in range(33)] * 65536
+    rate = [131072 // (2 * k + 3) for k in range(64)]
+    x1, x2, x, at, out, hist = 0, 4294967295, 0, 0, [], []
+    if not enc:
+      for k in range(4):
+        x = (x << 8) | (data[at] if at < len(data) else 255)
+        at += 1
+    c4 = 0
+    r1, rc, rn, lastpos, lastgap = 0, 0, 0, [0] * 256, [0] * 256
+    mt, mptr, mlen = [0] * 262144, 0, 0
+    H, ix, s = [0] * N, [0] * N, [0] * N
+    for k in range(total):
+      mc = (hist[mptr] if mlen else 0) | ((min(mlen, 15) if mlen < 32 else 16 if mlen < 64 else 17) << 8) | (16 << 32)
+      a1 = hist[k - r1] if r1 and k >= r1 else 0
+      a11 = hist[k - 2 * r1] if r1 and k >= 2 * r1 else 0
+      a2 = hist[k - r2] if r2 and k >= r2 else 0
+      a22 = hist[k - 2 * r2] if r2 and k >= 2 * r2 else 0
+      vals = [0, c4 & 255, c4 & 65535, mc, a1 | (a11 << 8) | ((r1 & 65535) << 16) | (7 << 32), (k & 1) | (((c4 >> 8) & 255) << 1) | ((c4 >> 24) << 9) | (6 << 20), a2 | (a22 << 8) | (12 << 32), a2 | (a1 << 8) | (15 << 32)]
+      for i in range(N):
+        H[i] = fold(i, vals[i])
+      byte = data[k] if enc else 0
+      c0 = 1
+      for j in range(8):
+        ws = w[j]
+        dot = 0
+        for i in range(N):
+          ix[i] = (H[i] ^ (c0 * 2654435)) & MASK
+          s[i] = st[t[ix[i]] >> 10]
+          dot += s[i] * ws[i]
+        pm = max(1, min(4095, sq[max(-2047, min(2047, dot >> 16)) + 2047]))
+        a = (st[pm] + 2048) * 32
+        ai, aw = ((c4 & 255) * 256 + c0) * 33 + (a >> 12), a & 4095
+        p = max(1, min(4095, (pm + 3 * ((apm[ai] * (4096 - aw) + apm[ai + 1] * aw) >> 16)) >> 2))
+        xmid = x1 + ((x2 - x1) >> 12) * p
+        if enc:
+          bit = (byte >> (7 - j)) & 1
+        else:
+          bit = 1 if x <= xmid else 0
+        if bit:
+          x2 = xmid
+        else:
+          x1 = xmid + 1
+        apm[ai] += ((bit * 65535 - apm[ai]) * (4096 - aw)) >> 18
+        apm[ai + 1] += ((bit * 65535 - apm[ai + 1]) * aw) >> 18
+        err = (bit << 12) - pm
+        for i in range(N):
+          ws[i] += (s[i] * err) >> 10
+          v = t[ix[i]]
+          pr, cnt = v >> 6, v & 63
+          pr += ((bit * 65535 - pr) * rate[cnt]) >> 16
+          t[ix[i]] = (pr << 6) | min(cnt + 1, 30)
+        c0 = c0 * 2 + bit
+        while ((x1 ^ x2) & 4278190080) == 0:
+          if enc:
+            out.append(x2 >> 24)
+          else:
+            x = ((x << 8) & 4294967295) | (data[at] if at < len(data) else 255)
+            at += 1
+          x1 = (x1 << 8) & 4294967295
+          x2 = ((x2 << 8) & 4294967295) | 255
+      b = c0 - 256
+      if enc and len(out) >= cap:
+        return None   # this box cannot beat the best one so far
+      hist.append(b)
+      g = k - lastpos[b]
+      if g > 1 and g == lastgap[b]:
+        if g == rc:
+          rn = min(rn + 1, 64)
+        else:
+          rn -= 1
+          if rn <= 0:
+            rc, rn = g, 1
+        if rn >= 8:
+          r1 = rc
+      lastgap[b], lastpos[b] = g, k
+      if mlen and hist[mptr] == b:
+        mlen, mptr = mlen + 1, mptr + 1
+      else:
+        mlen = 0
+      c4 = ((c4 << 8) | b) & 4294967295
+      if k >= 3:
+        h = (((b * 773 + (c4 >> 8 & 255)) * 773 + (c4 >> 16 & 255)) * 773 + (c4 >> 24)) & 262143
+        if not mlen and mt[h]:
+          mptr, mlen = mt[h], 1
+        mt[h] = k + 1
+    if enc:
+      out.append(x1 >> 24)
+    return bytes(out if enc else hist)
+  jpeg_cm(data, co, bc, up, lf, qz):
+    enc, nb = len(co) > 0, len(bc)
+    C, nz, gb, gr = [0] * (64 * nb + 64), [0] * (nb + 1), [0] * (8 * nb + 8), [0] * (8 * nb + 8)
+    if enc:
+      for i in range(64 * nb):
+        C[i] = co[i] | 0
+    comp, U, L, src = [bc[i] | 0 for i in range(nb)], [up[i] | 0 for i in range(nb)], [lf[i] | 0 for i in range(nb)], [data[i] & 255 for i in range(len(data))]
+    Q = [q | 0 for q in qz]
+    sq = [squash(d) for d in range(-2047, 2048)]
+    st, pi = [0] * 4096, 0
+    for x in range(-2047, 2048):
+      v = sq[x + 2047]
+      for j in range(pi, v + 1):
+        st[j] = x
+      pi = v + 1
+    for j in range(pi, 4096):
+      st[j] = 2047
+    zz = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
+    T0 = [2896, 4017, 3784, 3406, 2896, 2276, 1567, 799]
+    iz = [0] * 64
+    for k in range(64):
+      iz[zz[k]] = k
+    od = []
+    for k in range(1, 64):
+      if zz[k] >= 8 and zz[k] & 7:
+        od.append(k)
+    for i in range(1, 8):
+      od.append(iz[i])
+    for i in range(1, 8):
+      od.append(iz[8 * i])
+    od.append(0)
+    N, MASK = 7, (1 << 22) - 1
+    t = [32768 << 6] * (MASK + 1)
+    rate = [131072 // (2 * k + 3) for k in range(64)]
+    w = [16000] * (4 * 128 * (N + 1))
+    apm = [squash((j - 16) * 128) * 16 for j in range(33)] * (4 * 128 * 64)
+    x1, x2, x, at, out = 0, 4294967295, 0, 0, []
+    if not enc:
+      for k in range(4):
+        x = (x << 8) | (src[at] if at < len(src) else 255)
+        at += 1
+    V, H, ix, s, ts, ls = [0] * N, [0] * N, [0] * N, [0] * (N + 1), [0] * 8, [0] * 8
+    pz, pe, lastb = [0] * 4, [0] * 4, [nb] * 4
+    for b in range(nb):
+      c, u, l = comp[b], U[b], L[b]
+      o, uo, lo, qo = b * 64, (u if u >= 0 else nb) * 64, (l if l >= 0 else nb) * 64, c * 64
+      ex = (1 if u >= 0 else 0) + (2 if l >= 0 else 0)
+      nu, nl = nz[uo >> 6], nz[lo >> 6]
+      if enc:
+        for i in range(49):
+          nz[b] += 1 if C[o + od[i]] else 0
+      yo = lastb[0] * 64 if c else nb * 64
+      lastb[c] = b
+      rem, step, zr, last, pred, pt, pl = 0, 0, 0, 0, 0, 0, 0
+      while step < 65:
+        k = od[step - 1] if step else 0
+        kd = 0 if step == 0 else 2 if step < 50 else 3 if step < 64 else 1
+        r, q = zz[k] >> 3, zz[k] & 7
+        if step == 0:
+          v = nz[b]
+          V[0] = c | (nu + nl + 1) >> 1 << 2 | ex << 8
+          V[1] = c | nu >> 1 << 2 | nl >> 1 << 8
+          V[2] = c | pz[c] << 2
+          V[3] = c | (nu + nl + pz[c] + 1) // 3 << 2
+          V[4] = c | nbits(nu) << 2 | nbits(nl) << 6 | nbits(pz[c]) << 10
+          V[5] = c
+          V[6] = c | nz[yo >> 6] << 2 | (nu + nl + 1) >> 1 << 8
+        elif kd == 2:
+          v = C[o + k]
+          au, al, aul = C[uo + k], C[lo + k], C[(U[l] if l >= 0 and U[l] >= 0 else nb) * 64 + k]
+          iu, il = C[o + iz[zz[k] - 8]] if r > 1 else 0, C[o + iz[zz[k] - 1]] if q > 1 else 0
+          au, al, aul, iu, il = (au if au > 0 else -au), (al if al > 0 else -al), (aul if aul > 0 else -aul), (iu if iu > 0 else -iu), (il if il > 0 else -il)
+          pw = (13 * au + 13 * al + 6 * aul + 16) >> 5
+          pq = pw if pw < 8 else 4 + nbits(pw)
+          ay = C[yo + k] if C[yo + k] > 0 else -C[yo + k]
+          V[0] = c | k << 2 | rem << 8
+          V[1] = c | k << 2 | pq << 8 | nbits(rem) << 13
+          V[2] = c | k << 2 | nbits(au) << 8 | nbits(al) << 12 | (1 if C[uo + k] < 0 else 0) << 16 | (1 if C[lo + k] < 0 else 0) << 17
+          V[3] = c | k << 2 | nbits(iu) << 8 | nbits(il) << 12 | nbits(rem) << 16
+          V[4] = c | k << 2 | nbits(last if last > 0 else -last) << 8 | pq << 12
+          V[5] = c | k << 2 | nbits(au + al + aul + iu + il) << 8 | (nz[b] - rem) << 12
+          V[6] = c | k << 2 | (nbits(ay) if c else 15) << 8 | nbits(rem) << 12 | min(zr, 15) << 16
+        else:
+          if step == 50:
+            for i in range(1, 8):
+              ts[i], ls[i] = 0, 0
+              for j in range(1, 8):
+                ts[i] += T0[j] * C[o + iz[j * 8 + i]] * Q[qo + iz[j * 8 + i]]
+                ls[i] += T0[j] * C[o + iz[i * 8 + j]] * Q[qo + iz[i * 8 + j]]
+          if step == 64:
+            ts[0], ls[0], pt, pl = 0, 0, 0, 0
+            for j in range(1, 8):
+              ts[0] += T0[j] * C[o + iz[j * 8]] * Q[qo + iz[j * 8]]
+              ls[0] += T0[j] * C[o + iz[j]] * Q[qo + iz[j]]
+          if kd == 3 and r == 0 or kd == 1 and u >= 0:
+            pt = qdiv(gb[(uo >> 6) * 8 + q] - ts[q], T0[0] * Q[qo + k])
+          if kd == 3 and q == 0 or kd == 1 and l >= 0:
+            pl = qdiv(gr[(lo >> 6) * 8 + r] - ls[r], T0[0] * Q[qo + k])
+          if kd == 1:
+            v = C[o]
+            pred = (pt + pl) // 2 if u >= 0 and l >= 0 else pt if u >= 0 else pl
+            pred = max(-16383, min(16383, pred))
+            v -= pred
+            gd = nbits(pt - pl if pt > pl else pl - pt) if u >= 0 and l >= 0 else 15
+            V[0] = c | gd << 2 | ex << 6
+            V[1] = c | pe[c] << 2 | gd << 6
+            V[2] = c | nbits(nz[b]) << 2 | gd << 6
+            V[3] = c | nbits(C[uo] - C[lo] if C[uo] > C[lo] else C[lo] - C[uo]) << 2 | gd << 6
+            V[4] = c | (1 if pt > pl else 0) << 2 | gd << 3 | nbits(nz[b]) << 7
+            du, dl, dul = C[uo], C[lo], C[(U[l] if l >= 0 and U[l] >= 0 else nb) * 64]
+            md = max(min(du, dl), min(max(du, dl), du + dl - dul)) if u >= 0 and l >= 0 else du if u >= 0 else dl
+            V[5] = c | ex << 2 | nbits(md - pred if md > pred else pred - md) << 4 | (1 if md > pred else 0) << 8
+            V[6] = c | nbits(nz[yo >> 6]) << 2 | pe[0] << 6
+          else:
+            v = C[o + k]
+            pp = pt if r == 0 else pl
+            have = u >= 0 if r == 0 else l >= 0
+            pa = pp if pp > 0 else -pp
+            pq = (pa if pa < 8 else 4 + nbits(pa)) if have else 31
+            au, al = C[uo + k], C[lo + k]
+            au, al = (au if au > 0 else -au), (al if al > 0 else -al)
+            V[0] = c | k << 2 | pq << 8 | (1 if pp < 0 else 0) << 13
+            V[1] = c | k << 2 | nbits(au) << 8 | nbits(al) << 12 | (1 if C[uo + k] < 0 else 0) << 16 | (1 if C[lo + k] < 0 else 0) << 17
+            V[2] = c | k << 2 | pq << 8 | nbits(nz[b]) << 13
+            V[3] = c | k << 2 | zr << 8 | nbits(last if last > 0 else -last) << 12
+            V[4] = c | k << 2 | (pp if -64 < pp < 64 else 64 if pp > 0 else -64) + 64 << 8
+            V[5] = c | k << 2 | nbits(nz[b]) << 8 | nbits(au + al) << 12
+            V[6] = c | k << 2 | pq << 8 | nbits(au if r == 0 else al) << 13
+        for i in range(N):
+          H[i] = fold(i + kd * 8, V[i]) << 4
+        a = v if v > 0 else -v
+        ea = nbits(a)
+        e, m, nm, neg, ph = 0, 1, 0, 0, 0
+        while True:
+          did = e if ph == 0 else 15 if ph == 1 else 16 + m if e < 7 else 80 + nm
+          wo = (kd * 128 + did) * (N + 1)
+          h = did if did < 16 else did * 2654435
+          dot = 0
+          for i in range(N):
+            ix[i] = (H[i] ^ h) & MASK
+            s[i] = st[t[ix[i]] >> 10]
+            dot += s[i] * w[wo + i]
+          s[N] = 256
+          dot += 256 * w[wo + N]
+          pm = max(1, min(4095, sq[max(-2047, min(2047, dot >> 16)) + 2047]))
+          ap = (st[pm] + 2048) * 32
+          ai, aw = ((kd * 128 + did) * 64 + k) * 33 + (ap >> 12), ap & 4095
+          p = max(1, min(4095, (pm + 3 * ((apm[ai] * (4096 - aw) + apm[ai + 1] * aw) >> 16)) >> 2))
+          xmid = x1 + ((x2 - x1) >> 12) * p
+          if enc:
+            bit = (1 if ea > e else 0) if ph == 0 else (1 if v < 0 else 0) if ph == 1 else a >> nm & 1
+          else:
+            bit = 1 if x <= xmid else 0
+          if bit:
+            x2 = xmid
+          else:
+            x1 = xmid + 1
+          while ((x1 ^ x2) & 4278190080) == 0:
+            if enc:
+              out.append(x2 >> 24)
+            else:
+              x = ((x << 8) & 4294967295) | (src[at] if at < len(src) else 255)
+              at += 1
+            x1 = (x1 << 8) & 4294967295
+            x2 = ((x2 << 8) & 4294967295) | 255
+          apm[ai] += ((bit * 65535 - apm[ai]) * (4096 - aw)) >> 18
+          apm[ai + 1] += ((bit * 65535 - apm[ai + 1]) * aw) >> 18
+          err = (bit << 12) - pm
+          for i in range(N + 1):
+            w[wo + i] += (s[i] * err) >> 12
+          for i in range(N):
+            pr, cnt = t[ix[i]] >> 6, t[ix[i]] & 63
+            t[ix[i]] = (pr + (((bit * 65535 - pr) * rate[cnt]) >> 16)) << 6 | min(cnt + 1, 60)
+          if ph == 0:
+            e += bit
+            if bit and e < 15:
+              continue
+            if e == 0:
+              break
+            ph, nm = (1 if kd else 2), e - 2
+          elif ph == 1:
+            neg, ph = bit, 2
+          else:
+            m, nm = m * 2 + bit, nm - 1
+          if ph == 2 and nm < 0:
+            break
+        v = 0 if e == 0 else -m if neg else m
+        if step == 0:
+          nz[b], rem, pz[c] = v, v, v
+          step = 1 if v else 50
+          continue
+        if kd == 1:
+          C[o], pe[c] = pred + v, e
+        else:
+          C[o + k], last = v, v
+          zr = 0 if v else zr + 1
+        if kd == 2:
+          rem -= 1 if v else 0
+          step = step + 1 if rem > 0 else 50
+          if step == 50:
+            zr = 0
+        else:
+          step += 1
+      for i in range(8):
+        gb[b * 8 + i], gr[b * 8 + i] = 0, 0
+        for j in range(8):
+          gb[b * 8 + i] += T0[j] * (1 - 2 * (j & 1)) * C[o + iz[j * 8 + i]] * Q[qo + iz[j * 8 + i]]
+          gr[b * 8 + i] += T0[j] * (1 - 2 * (j & 1)) * C[o + iz[i * 8 + j]] * Q[qo + iz[i * 8 + j]]
+    if enc:
+      out.append(x1 >> 24)
+      return list(out)   # an int list either way, so the Rust build keeps it native
+    return list(C[:64 * nb])
+
+  prime():
+    return ("import { readFileSync } from \"fs\";\n"
+      "\n"
+      "export interface Item {\n"
+      "  name: string;\n"
+      "  count: number;\n"
+      "  tags?: string[];\n"
+      "}\n"
+      "\n"
+      "export function parse(text: string): Item[] {\n"
+      "  const out: Item[] = [];\n"
+      "  for (const line of text.split(\"\\n\")) {\n"
+      "    if (!line.trim()) continue;\n"
+      "    const [name, count] = line.split(\",\");\n"
+      "    out.push({ name, count: Number(count) || 0 });\n"
+      "  }\n"
+      "  return out;\n"
+      "}\n"
+      "\n"
+      "export class Store {\n"
+      "  private items = new Map<string, Item>();\n"
+      "  constructor(readonly path: string) {}\n"
+      "  get(key: string): Item | undefined {\n"
+      "    return this.items.get(key);\n"
+      "  }\n"
+      "  async load(): Promise<void> {\n"
+      "    const data = JSON.parse(readFileSync(this.path, \"utf-8\"));\n"
+      "    for (const item of data) this.items.set(item.name, item);\n"
+      "  }\n"
+      "}\n"
+      "use std::collections::HashMap;\n"
+      "use std::fmt;\n"
+      "\n"
+      "#[derive(Debug, Clone, PartialEq)]\n"
+      "pub struct Item {\n"
+      "    pub name: String,\n"
+      "    pub count: usize,\n"
+      "}\n"
+      "\n"
+      "impl fmt::Display for Item {\n"
+      "    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n"
+      "        write!(f, \"{}: {}\", self.name, self.count)\n"
+      "    }\n"
+      "}\n"
+      "\n"
+      "pub fn parse(text: &str) -> Result<Vec<Item>, String> {\n"
+      "    let mut out = Vec::new();\n"
+      "    for line in text.lines() {\n"
+      "        let parts: Vec<&str> = line.split(',').collect();\n"
+      "        if parts.len() < 2 {\n"
+      "            return Err(format!(\"bad line: {}\", line));\n"
+      "        }\n"
+      "        let count = parts[1].trim().parse::<usize>().map_err(|e| e.to_string())?;\n"
+      "        out.push(Item { name: parts[0].to_string(), count });\n"
+      "    }\n"
+      "    Ok(out)\n"
+      "}\n"
+      "\n"
+      "pub fn totals(items: &[Item]) -> HashMap<String, usize> {\n"
+      "    let mut m = HashMap::new();\n"
+      "    for it in items {\n"
+      "        *m.entry(it.name.clone()).or_insert(0) += it.count;\n"
+      "    }\n"
+      "    m\n"
+      "}\n"
+      "#!/usr/bin/env python3\n"
+      "\"\"\"Read the input file, count the rows and write a short report.\"\"\"\n"
+      "from __future__ import annotations\n"
+      "\n"
+      "import argparse\n"
+      "import json\n"
+      "import os\n"
+      "import re\n"
+      "import sys\n"
+      "from dataclasses import dataclass, field\n"
+      "from pathlib import Path\n"
+      "from typing import Any\n"
+      "\n"
+      "\n"
+      "def load(path: str) -> list[dict]:\n"
+      "    \"\"\"Return the rows of a JSON lines file (empty when it does not exist).\"\"\"\n"
+      "    rows = []\n"
+      "    if not os.path.exists(path):\n"
+      "        return rows\n"
+      "    with open(path, encoding=\"utf-8\") as f:\n"
+      "        for line in f:\n"
+      "            line = line.strip()\n"
+      "            if line:\n"
+      "                rows.append(json.loads(line))\n"
+      "    return rows\n"
+      "\n"
+      "\n"
+      "class Report:\n"
+      "    def __init__(self, name: str, items: list[str] | None = None) -> None:\n"
+      "        self.name = name\n"
+      "        self.items = items or []\n"
+      "\n"
+      "    def add(self, key: str, value: int = 0) -> None:\n"
+      "        self.items.append(f\"{key}: {value}\")\n"
+      "\n"
+      "    def __len__(self) -> int:\n"
+      "        return len(self.items)\n"
+      "\n"
+      "\n"
+      "def main(argv: list[str] | None = None) -> int:\n"
+      "    ap = argparse.ArgumentParser(description=__doc__)\n"
+      "    ap.add_argument(\"path\", help=\"the input file\")\n"
+      "    ap.add_argument(\"--out\", \"-o\", default=\"-\", help=\"where to write it\")\n"
+      "    ap.add_argument(\"--verbose\", \"-v\", action=\"store_true\")\n"
+      "    args = ap.parse_args(argv)\n"
+      "    rows = load(args.path)\n"
+      "    counts: dict[str, int] = {}\n"
+      "    for row in rows:\n"
+      "        key = str(row.get(\"kind\", \"\"))\n"
+      "        counts[key] = counts.get(key, 0) + 1\n"
+      "    for k, v in sorted(counts.items(), key=lambda kv: -kv[1]):\n"
+      "        print(f\"{k}\\t{v}\")\n"
+      "    if args.verbose:\n"
+      "        print(json.dumps({\"rows\": len(rows), \"kinds\": len(counts)}, indent=2), file=sys.stderr)\n"
+      "    return 0\n"
+      "\n"
+      "\n"
+      "if __name__ == \"__main__\":\n"
+      "    sys.exit(main())\n"
+      "\n"
+      "\n"
+      "@dataclass\n"
+      "class Job:\n"
+      "    \"\"\"One unit of work: a name, its inputs and the result once it has run.\"\"\"\n"
+      "    name: str\n"
+      "    inputs: list[str] = field(default_factory=list)\n"
+      "    result: dict[str, Any] | None = None\n"
+      "\n"
+      "    def run(self, root: Path) -> dict[str, Any]:\n"
+      "        out: dict[str, Any] = {\"name\": self.name, \"ok\": True, \"errors\": []}\n"
+      "        for name in self.inputs:\n"
+      "            p = root / name\n"
+      "            try:\n"
+      "                text = p.read_text(encoding=\"utf-8\")\n"
+      "            except (OSError, UnicodeDecodeError) as e:\n"
+      "                out[\"ok\"] = False\n"
+      "                out[\"errors\"].append(f\"{name}: {e}\")\n"
+      "                continue\n"
+      "            m = re.search(r\"^version\\s*=\\s*(\\d+)\", text, re.M)\n"
+      "            if m:\n"
+      "                out[name] = int(m.group(1))\n"
+      "        self.result = out\n"
+      "        return out\n"
+      "\n"
+      "\n"
+      "def write_rows(path: str, rows: list[dict[str, Any]]) -> None:\n"
+      "    tmp = path + \".tmp\"\n"
+      "    with open(tmp, \"w\", encoding=\"utf-8\") as f:\n"
+      "        for r in rows:\n"
+      "            f.write(json.dumps(r, sort_keys=True) + \"\\n\")\n"
+      "    os.replace(tmp, path)\n"
+      "# Project notes\n"
+      "\n"
+      "The tool reads a file and writes a short report. It is the first step of the plan, and the\n"
+      "results are kept with the other notes for the next meeting.\n"
+      "\n"
+      "## How to use it\n"
+      "\n"
+      "1. Install the package and run the command on the file.\n"
+      "2. Check the output: each line is a name and a count.\n"
+      "3. Send the report to the team when it is done.\n"
+      "\n"
+      "- `--out` is where to write the report (the default is standard output).\n"
+      "- `--verbose` also prints the totals.\n"
+      "\n"
+      "> This is a draft; the details may change before the release.\n")

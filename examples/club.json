@@ -1,0 +1,86 @@
+{
+  "club": "Riverside Book Club",
+  "season": 2026,
+  "venue": {
+    "name": "Riverside Community Centre",
+    "room": "Garden Room",
+    "address": "4 Elm Street"
+  },
+  "meetings": [
+    {
+      "date": "2026-03-01",
+      "book": "Middlemarch",
+      "author": "George Eliot",
+      "host": "Pat Lee",
+      "venue": "Riverside Community Centre",
+      "attended": 8
+    },
+    {
+      "date": "2026-03-29",
+      "book": "The Remains of the Day",
+      "author": "Kazuo Ishiguro",
+      "host": "Sam Ortiz",
+      "venue": "Riverside Community Centre",
+      "attended": 9
+    },
+    {
+      "date": "2026-04-26",
+      "book": "Piranesi",
+      "author": "Susanna Clarke",
+      "host": "Robin Park",
+      "venue": "Riverside Community Centre",
+      "attended": 10
+    },
+    {
+      "date": "2026-05-24",
+      "book": "Kindred",
+      "author": "Octavia E. Butler",
+      "host": "Alex Chen",
+      "venue": "Riverside Community Centre",
+      "attended": 11
+    },
+    {
+      "date": "2026-06-21",
+      "book": "The Left Hand of Darkness",
+      "author": "Ursula K. Le Guin",
+      "host": "Jo Brennan",
+      "venue": "Riverside Community Centre",
+      "attended": 8
+    },
+    {
+      "date": "2026-07-19",
+      "book": "Persuasion",
+      "author": "Jane Austen",
+      "host": "Pat Lee",
+      "venue": "Riverside Community Centre",
+      "attended": 9
+    },
+    {
+      "date": "2026-08-16",
+      "book": "Pachinko",
+      "author": "Min Jin Lee",
+      "host": "Sam Ortiz",
+      "venue": "Riverside Community Centre",
+      "attended": 10
+    },
+    {
+      "date": "2026-09-13",
+      "book": "Stoner",
+      "author": "John Williams",
+      "host": "Robin Park",
+      "venue": "Riverside Community Centre",
+      "attended": 11
+    }
+  ],
+  "tags": [
+    "fiction",
+    "monthly",
+    "open to all"
+  ],
+  "fees": {
+    "member": 0,
+    "guest": 2.5
+  },
+  "contact": null,
+  "active": true
+}

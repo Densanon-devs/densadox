@@ -1,0 +1,42 @@
+[
+    {
+        "sku": "SKU-100",
+        "item": "chairs",
+        "qty": 40,
+        "unit": "each",
+        "price": 12.5,
+        "café": "Café Ñandú"
+    },
+    {
+        "sku": "SKU-101",
+        "item": "tables",
+        "qty": 8,
+        "unit": "each",
+        "price": 60.0,
+        "café": "Café Ñandú"
+    },
+    {
+        "sku": "SKU-102",
+        "item": "urn",
+        "qty": 1,
+        "unit": "each",
+        "price": 45.0,
+        "café": "Café Ñandú"
+    },
+    {
+        "sku": "SKU-103",
+        "item": "mugs",
+        "qty": 36,
+        "unit": "each",
+        "price": 2.25,
+        "café": "Café Ñandú"
+    },
+    {
+        "sku": "SKU-104",
+        "item": "cloths",
+        "qty": 8,
+        "unit": "each",
+        "price": 6.0,
+        "café": "Café Ñandú"
+    }
+]

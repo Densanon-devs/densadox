@@ -1,0 +1,22 @@
+doc letter
+to: Pat Lee
+ 4 Elm Street
+re: your booking
+sign: Pat Lee
+ Riverside Community Centre
+facts
+ hall: the Oak Hall
+ day: Saturday 14 March
+
+Dear Pat,
+
+Thanks for booking {hall} for {day}. The doors open at 6pm and the room must be clear by 11pm.
+
+- Tables and chairs are in the store room.
+- The kitchen is yours to use; please leave it as you found it.
+
+| Item | Price |
+| Hall, evening | $120 |
+| Kitchen | $30 |
+
+See you on {day}.
