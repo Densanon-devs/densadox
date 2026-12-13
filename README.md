@@ -111,7 +111,7 @@ in the block, the luma block for chroma, the predictions), then an APM. Integer 
 the same bits. Progressive, arithmetic-coded, 12-bit, lossless, multi-scan or damaged JPEGs fall back to `DXR` (about
 1% off). On a set of test JPEGs (photos and artwork of 50 KB-22 MB, thumbnails, 4:4:4 / 4:2:0 / 4:2:2 / grey,
 restart markers): 16-64% smaller, typically 20-35%, where `xz -9e` gains 0-5% on the larger files. The Rust build packs
-and unpacks about 280 KB a second (a 4.4 MB photo: 15 s each way), using about 200 bytes of memory a pixel.
+and unpacks about 400 KB a second (a 2.1 MB, 6.4-megapixel photo: about 5 s each way, 440-480 MB of memory).
 
 ## What packs and what does not
 
@@ -133,9 +133,9 @@ What does pack: text and plans (the kinds), uncompressed images (BMP, PNG after 
 (WAV, about 25% below the file), databases and executables (close to xz), zip-based documents (docx, xlsx, jar)
 and gzip files once their streams are inflated, and baseline JPEG (`DXJ`: typically 20-35% below the file).
 
-Speed: the Rust build prints the coder's ints and tables as native Rust (the assembler proves
-which values are only ever ints), about 150-300 KB a second a coder pass on a 2017 laptop CPU (pack codes the plan and the raw
-file and keeps the smaller: about half that); the Python build a few KB a second. Same packed bits on both. The coder's
+Speed: the Rust build prints the coder's ints and tables as native Rust (the assembler proves which values are only
+ever ints): about 150-300 KB a second a coder pass on a 2017 laptop CPU (pack codes the plan and the raw file and
+keeps the smaller: about half that); the Python build a few KB a second. Same packed bits on both. The coder's
 4M-entry table is read at random 11 times a bit, so memory, not the code, is what limits it now.
 
 ## Predictor model
