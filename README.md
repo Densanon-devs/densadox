@@ -6,9 +6,9 @@ into other formats.
 
 ## Building
 
-This repository holds DensaDox as a plan: `densadox.outline`. It is the whole program. Build densadox.outline
-with the Micro assembler (`kind: cli`); it builds it into a Python program (`build/cli.py`) and a single Rust binary (`build/rust/app`). Edit the outline and
-build again; there is no other source to change. Both builds pack the same bits.
+This repository holds DensaDox as a plan: `densadox.outline`. It is the whole program. Build it with the Micro
+assembler (`kind: cli`), which makes a Python program (`build/cli.py`) and a single Rust binary (`build/rust/app`).
+Edit the outline and build again; there is no other source to change. Both builds pack the same bits.
 
     densadox lift FILE [-o PLAN] [--exact]     a file -> its plan (--exact: a raw plan when the kind's is not byte-exact)
     densadox build PLAN [--to FORMAT] [-o OUT] a plan -> its file, or another format
