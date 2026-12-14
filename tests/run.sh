@@ -41,7 +41,9 @@ for b in "${BACKENDS[@]}"; do
   done
   # the other formats a plan builds
   for to in txt md html pdf; do $run build examples/fair.dox --to $to -o "$T/fair-$name.$to" || bad "$name fair --to $to"; done
-  for to in md html txt; do $run build <($run lift examples/bookings.csv) --to $to -o "$T/bookings-$name.$to" || bad "$name bookings --to $to"; done
+  # lifted to a file first: a native Windows build cannot open the /dev/fd path of <(...) under Git Bash
+  $run lift examples/bookings.csv -o "$T/bookings-$name.dox" || bad "$name lift bookings"
+  for to in md html txt; do $run build "$T/bookings-$name.dox" --to $to -o "$T/bookings-$name.$to" || bad "$name bookings --to $to"; done
   grep -q '| 1 | 2026-03-01 | Riverside Community Centre |' "$T/bookings-$name.md" || bad "$name bookings.md table"
 done
 

@@ -1,0 +1,2 @@
+# byte-exact files: the examples and tests compare bytes, so no line-ending conversion on any OS
+* -text
