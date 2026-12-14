@@ -20,6 +20,12 @@ command unpack: a packed plan back to its text plan
   packed: text, the packed plan
   --out -o: text, default -, where to write the text plan
 
+command deflate: pack a file into FILE.dox beside it, kept only when it builds back the same bytes (the file stays)
+  file: text, the file
+
+command inflate: build a .dox back into its file beside it, never over an existing file
+  file: text, the .dox
+
 command verify: lift and pack each file, build both back, compare the bytes; file, zip -9, xz -9e, plan and packed sizes
   paths: text, list, the files
 
@@ -37,6 +43,35 @@ logic
     write_bytes(out, packed(lift_plan(file, data, True)[0], data))
   unpack:
     write_bytes(out, unpacked(read_bytes(packed)).encode("utf-8"))
+  deflate:
+    if not os.path.isfile(file) or file.endswith(".dox"):
+      sys.stderr.write(f"{os.path.basename(file)}: {'already deflated' if file.endswith('.dox') else 'not a file'}\n")
+      return 1
+    data = read_bytes(file)
+    box = packed(lift_plan(file, data, True)[0], data)
+    if make(parse(unpacked(box)), "") != data:
+      sys.stderr.write(f"{os.path.basename(file)}: the packed plan builds other bytes; nothing written\n")
+      return 1
+    out = free(file, "", ".dox")
+    write_bytes(out, box)
+    print(f"{os.path.basename(file)}: {len(data)} -> {len(box)} bytes ({int(100 * len(box) / max(len(data), 1) + 0.5)}%)")
+  inflate:
+    if not os.path.isfile(file) or not file.endswith(".dox"):
+      sys.stderr.write(f"{os.path.basename(file)}: not a .dox file\n")
+      return 1
+    data = read_bytes(file)
+    built = make(parse(unpacked(data) if data[:2] == b"DX" else data.decode("utf-8")), "")
+    out = free(file[:-4], "inflated", "")
+    write_bytes(out, built)
+    print(f"{os.path.basename(file)} -> {os.path.basename(out)}")
+  free(path, word, tail):
+    stem, ext = os.path.splitext(path)
+    n = 1 if word else 2
+    got = path + tail
+    while os.path.exists(got):
+      got = f"{stem} ({' '.join(w for w in (word, str(n) if n > 1 or not word else '') if w)}){ext}{tail}"
+      n += 1
+    return got
   verify:
     bad = 0
     for f in paths:

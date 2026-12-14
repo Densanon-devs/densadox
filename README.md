@@ -18,6 +18,8 @@ the outline calls as `coder.pack`, `coder.unpack`, `coder.jpeg`, `coder.unjpeg`,
     densadox build PLAN [--to FORMAT] [-o OUT] a plan -> its file, or another format
     densadox pack FILE [-o OUT]                lift, then pack the plan to bits (binary .dox)
     densadox unpack PACKED [-o PLAN]           a packed plan -> its text plan (build reads packed plans too)
+    densadox deflate FILE                      a file -> FILE.dox beside it, kept only when it builds back the same bytes
+    densadox inflate FILE.dox                  a .dox -> its file beside it (never over an existing file)
     densadox verify FILE...                    lift + pack, build both back, compare bytes; sizes: file, zip -9, xz -9e,
                                                plan, packed
 
