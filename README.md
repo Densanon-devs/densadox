@@ -10,7 +10,8 @@ into other formats.
 
 - **Mac** (Intel and Apple Silicon, macOS 11+): open `DensaDox.dmg`, double-click **Install DensaDox**. Right-click any
   file in Finder → Quick Actions → **Deflate**; right-click a `.dox` → **Inflate**.
-- **Windows**: `setup.exe` (coming shortly): right-click **Deflate** / **Inflate** in Explorer.
+- **Windows** (10 and 11): run `DensaDox-setup.exe` (no admin rights needed). Right-click any file in Explorer →
+  **Deflate (DensaDox)**; right-click a `.dox` → **Inflate (DensaDox)** (Windows 11: under "Show more options").
 
 The downloads are built from `densadox.outline` in this repository by the Micro assembler; building it yourself gives
 the same bytes.
