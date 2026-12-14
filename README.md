@@ -4,7 +4,16 @@ A reverse zip: a file is *lifted* into a small plan (only what is particular to 
 layout, defaults, structure; repeated facts named once) and the plan is *built* back into the file, byte for byte, or
 into other formats.
 
-**Status:** building needs the Micro assembler (release: link to come).
+## Download
+
+**[DensaDox 1.0](https://github.com/Densanon-devs/densadox/releases/latest)**: ready-built, nothing else to install.
+
+- **Mac** (Intel and Apple Silicon, macOS 11+): open `DensaDox.dmg`, double-click **Install DensaDox**. Right-click any
+  file in Finder → Quick Actions → **Deflate**; right-click a `.dox` → **Inflate**.
+- **Windows**: `setup.exe` (coming shortly): right-click **Deflate** / **Inflate** in Explorer.
+
+The downloads are built from `densadox.outline` in this repository by the Micro assembler; building it yourself gives
+the same bytes.
 
 ## Building
 
