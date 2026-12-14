@@ -77,7 +77,7 @@ decodes the same bytes. `hint` bit 0 picks the model: `0` the text model, `1` th
 first byte.
 
 The models are defined by their reference implementation: the `coder` kit that `densadox.outline` calls
-(`coder.pack` / `coder.unpack`), part of the Micro assembler. A model is never changed in place: a coder that would
+(`coder.pack` / `coder.unpack`), part of the Densa assembler. A model is never changed in place: a coder that would
 decode any existing stream differently gets a new tag, and the old tag keeps the old coder.
 
 ### Deflate payload (`DXZ`)

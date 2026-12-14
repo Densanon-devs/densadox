@@ -13,12 +13,12 @@ into other formats.
 - **Windows** (10 and 11): run `DensaDox-setup.exe` (no admin rights needed). Right-click any file in Explorer →
   **Deflate (DensaDox)**; right-click a `.dox` → **Inflate (DensaDox)** (Windows 11: under "Show more options").
 
-The downloads are built from `densadox.outline` in this repository by the Micro assembler; building it yourself gives
+The downloads are built from `densadox.outline` in this repository by the Densa assembler; building it yourself gives
 the same bytes.
 
 ## Building
 
-This repository holds DensaDox as a plan: `densadox.outline`. It is the whole program. Build it with the Micro
+This repository holds DensaDox as a plan: `densadox.outline`. It is the whole program. Build it with the Densa
 assembler (`kind: cli`), which makes a Python program (`build/cli.py`) and a single Rust binary (`build/rust/app`).
 Edit the outline and build again; there is no other source to change. Both builds pack the same bits.
 The `.dox` format, and the promise that every version reads every older file: [docs/FORMAT.md](docs/FORMAT.md).
