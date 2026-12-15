@@ -26,7 +26,7 @@ A text plan never starts with `DX`: its first line is a kind word (below), alway
 UTF-8, lines separated by `\n` (a reader also accepts `\r\n`). Three parts:
 
 1. **Line 1, the kind:** `doc KIND [FORMAT]`, `table`, `data`, or `raw [zlib]`.
-   - `doc`: a document (KIND names its shape, e.g. `report`, `minutes`, `notes`); FORMAT is the format the file
+   - `doc`: a document (KIND names its shape: `letter`, `note` or `report`); FORMAT is the format the file
      was in (`md`, `txt`, `html`, ...), the kind's first format when left out.
    - `table`: CSV. `data`: JSON. `raw`: any other bytes, carried as they are.
 2. **Fields:** `name: value` lines, up to the first blank line. A value continues on following lines that start
@@ -97,8 +97,8 @@ count times:
 then:                the file's bytes with each stream replaced by its inflated bytes
 ```
 
-Building: copy each `gap`, re-deflate each stream's `n` bytes with its settings (zlib's deflate; window bits
-selects zlib or raw framing), then copy the rest. A payload is only written when this rebuild gives the original
+Building: copy each `gap`, re-deflate each stream's `n` bytes with its settings as a raw deflate stream (zlib's
+deflate with negative window bits; any zlib or gzip header and trailer stay in the gap bytes), then copy the rest. A payload is only written when this rebuild gives the original
 bytes on the writing machine.
 
 ### JPEG box (`DXJ`)

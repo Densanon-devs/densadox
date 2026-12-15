@@ -666,6 +666,8 @@ logic
     return best
   unpacked(box):
     mode = box[:3]
+    if mode not in (b"DXS", b"DXP", b"DXR", b"DXZ", b"DXJ"):
+      fail(f"unknown .dox tag {mode.decode('latin-1')!r}: made by a newer DensaDox? (docs/FORMAT.md: a reader never guesses)")
     if mode == b"DXS":
       return plan_text(*raw_lift(box[3:]))
     if mode == b"DXJ":
